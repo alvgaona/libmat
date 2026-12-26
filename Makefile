@@ -2,7 +2,10 @@ CC = cc
 CXX = c++
 CFLAGS = -Wall -Wextra -I.
 CXXFLAGS = -Wall -Wextra -I.
+# Windows has no separate math library
+ifneq ($(OS),Windows_NT)
 LDLIBS = -lm
+endif
 
 # Examples
 EXAMPLES = $(patsubst %.c,%,$(wildcard examples/*.c))
