@@ -1,0 +1,89 @@
+name: bench
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/bench-summary.jq
+      - .github/workflows/bench.yml
+      - Makefile
+      - tests/bench/compare/**
+      - zap.h
+
+jobs:
+  compare:
+    name: compare (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            ldlibs: -lopenblas -llapacke -lm
+          # Not 24.04, its OpenBLAS 0.3.26 reports impossibly fast Cholesky times here
+          - os: ubuntu-26.04-arm
+            ldlibs: -lopenblas -llapacke -lm
+          - os: macos-latest
+            cxxflags: -I/opt/homebrew/opt/openblas/include
+            ldlibs: -L/opt/homebrew/opt/openblas/lib -lopenblas
+          - os: windows-latest
+            shell: msys2 {0}
+            cxxflags: -I/clang64/include/openblas
+            ldlibs: -lopenblas -lpthread
+    defaults:
+      run:
+        shell: ${{ matrix.shell || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenBLAS (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-serial-dev liblapacke-dev
+
+      - name: Install OpenBLAS (macOS)
+        if: runner.os == 'macOS'
+        run: brew install openblas
+
+      - name: Install OpenBLAS (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          install: >-
+            make
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-jq
+            mingw-w64-clang-x86_64-openblas
+
+      # OpenBLAS 0.3.34 overruns the stack in its AVX-512 sgemm on Windows, so use its AVX2 code
+      - name: Avoid OpenBLAS AVX-512 (Windows)
+        if: runner.os == 'Windows'
+        run: echo OPENBLAS_CORETYPE=Haswell >> "$GITHUB_ENV"
+
+      # The benchmarks need Eigen 5, which Ubuntu doesn't package yet
+      - name: Download Eigen
+        shell: bash
+        run: git clone --depth 1 --branch 5.0.1 https://gitlab.com/libeigen/eigen.git deps/eigen
+
+      # clang so every system uses the same compiler
+      - name: Run benchmarks
+        run: |
+          make -s -j4 bench-compare CXX=clang++ \
+            CXXFLAGS="-I. -Ideps/eigen ${{ matrix.cxxflags }}" \
+            COMPARE_LDLIBS="${{ matrix.ldlibs }}" \
+            BENCH_ARGS="--json --warmup 200ms --time 1s" | tee bench.jsonl
+
+      - name: Write summary
+        run: |
+          {
+            echo "## ${{ matrix.os }}"
+            lscpu 2>/dev/null | grep 'Model name' ||
+              sysctl -n machdep.cpu.brand_string 2>/dev/null ||
+              grep -m1 'model name' /proc/cpuinfo
+            echo
+            jq -rsf .github/bench-summary.jq bench.jsonl
+          } >> "$GITHUB_STEP_SUMMARY"

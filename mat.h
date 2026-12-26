@@ -19,8 +19,11 @@
 #include <arm_neon.h>
 #endif
 
-// x86 AVX2: MAT_HAS_AVX2 stays undefined until the _avx2 kernels exist, so x86
-// builds (including -mavx2) use the scalar kernels
+// x86 AVX2 detection (needs FMA too, compile with -mavx2 -mfma)
+#if defined(__AVX2__) && defined(__FMA__)
+#define MAT_HAS_AVX2
+#include <immintrin.h>
+#endif
 
 // Architecture indicator macro - shows which SIMD backend is active
 // Usage: printf("libmat using: %s\n", MAT_ARCH);
@@ -272,19 +275,46 @@ typedef float mat_elem_t;
 #endif
 #endif // __ARM_NEON
 
-/* AVX2 SIMD Macros (TODO) */
+// AVX2 SIMD macros (only defined when targeting x86 with AVX2 and FMA)
+// Use macros, not helper functions: GCC on Windows misaligns 256-bit vectors
+// passed or returned by value, which crashes
 #ifdef MAT_HAS_AVX2
+#ifdef MAT_DOUBLE_PRECISION
 // AVX2 double precision (4 doubles per 256-bit register)
+#define MAT_AVX2_TYPE __m256d
+#define MAT_AVX2_WIDTH 4
+#define MAT_AVX2_LOAD _mm256_loadu_pd
+#define MAT_AVX2_STORE _mm256_storeu_pd
+#define MAT_AVX2_DUP _mm256_set1_pd
+#define MAT_AVX2_FMA(acc, a, b) _mm256_fmadd_pd(a, b, acc)
+#define MAT_AVX2_ADD _mm256_add_pd
+// Adds the two halves, then a dot product with ones sums what is left
+#define MAT_AVX2_ADDV(v)                                                       \
+  _mm_cvtsd_f64(_mm_dp_pd(                                                     \
+      _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd(v, 1)),      \
+      _mm_set1_pd(1), 0x31))
+#else
 // AVX2 single precision (8 floats per 256-bit register)
-// TODO: Add AVX2 abstraction macros similar to NEON
-// When implementing, use _mm256_* intrinsics from <immintrin.h>
+#define MAT_AVX2_TYPE __m256
+#define MAT_AVX2_WIDTH 8
+#define MAT_AVX2_LOAD _mm256_loadu_ps
+#define MAT_AVX2_STORE _mm256_storeu_ps
+#define MAT_AVX2_DUP _mm256_set1_ps
+#define MAT_AVX2_FMA(acc, a, b) _mm256_fmadd_ps(a, b, acc)
+#define MAT_AVX2_ADD _mm256_add_ps
+// Adds the two halves, then a dot product with ones sums what is left
+#define MAT_AVX2_ADDV(v)                                                       \
+  _mm_cvtss_f32(_mm_dp_ps(                                                     \
+      _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1)),      \
+      _mm_set1_ps(1), 0xF1))
+#endif
 #endif // MAT_HAS_AVX2
 
 // Control visibility of internal implementations
 #ifdef MAT_EXPOSE_INTERNALS
 #define MAT_INTERNAL_STATIC
 #else
-#ifdef __GNUC__
+#if defined(__GNUC__) || defined(__clang__)
 #define MAT_INTERNAL_STATIC static __attribute__((unused))
 #else
 #define MAT_INTERNAL_STATIC static
@@ -908,6 +938,35 @@ static inline void mat_scratch_free_(void *ptr) { MAT_FREE(ptr); }
 #define MAT_DISPATCH(name) mat__##name##_scalar
 #endif
 
+#ifdef MAT_HAS_AVX2
+// Kernels without an AVX2 version yet. Remove the line when adding one.
+#define mat__scal_avx2 mat__scal_scalar
+#define mat__syr2_col_avx2 mat__syr2_col_scalar
+#define mat__copy_avx2 mat__copy_scalar
+#define mat__swap_avx2 mat__swap_scalar
+#define mat__amax_avx2 mat__amax_scalar
+#define mat__equals_tol_avx2 mat__equals_tol_scalar
+#define mat__outer_avx2 mat__outer_scalar
+#define mat__gemv_avx2 mat__gemv_scalar
+#define mat__gemv_t_avx2 mat__gemv_t_scalar
+#define mat__gemm_avx2 mat__gemm_scalar
+#define mat__t_avx2 mat__t_scalar
+#define mat__sum_avx2 mat__sum_scalar
+#define mat__min_avx2 mat__min_scalar
+#define mat__max_avx2 mat__max_scalar
+#define mat__std_avx2 mat__std_scalar
+#define mat__norm_fro_avx2 mat__norm_fro_scalar
+#define mat__norm_fro_fast_avx2 mat__norm_fro_fast_scalar
+#define mat__nnz_avx2 mat__nnz_scalar
+#define mat__solve_tril_avx2 mat__solve_tril_scalar
+#define mat__solve_tril_unit_avx2 mat__solve_tril_unit_scalar
+#define mat__solve_triu_avx2 mat__solve_triu_scalar
+#define mat__solve_trilt_avx2 mat__solve_trilt_scalar
+#define mat__syrk_avx2 mat__syrk_scalar
+#define mat__syrk_t_avx2 mat__syrk_t_scalar
+#define mat__syr2k_avx2 mat__syr2k_scalar
+#endif
+
 // AXPY: y[0:n] += alpha * x[0:n]
 MAT_INTERNAL_STATIC void mat__axpy_scalar(mat_elem_t *y, mat_elem_t alpha,
                                           const mat_elem_t *x, size_t n) {
@@ -946,6 +1005,44 @@ MAT_INTERNAL_STATIC void mat__axpy_neon(mat_elem_t *y, mat_elem_t alpha,
     MAT_NEON_TYPE vx = MAT_NEON_LOAD(&x[i]);
     vy = MAT_NEON_FMA(vy, vx, valpha);
     MAT_NEON_STORE(&y[i], vy);
+  }
+
+  for (; i < n; i++) {
+    y[i] += alpha * x[i];
+  }
+}
+#endif
+
+#ifdef MAT_HAS_AVX2
+MAT_INTERNAL_STATIC void mat__axpy_avx2(mat_elem_t *y, mat_elem_t alpha,
+                                        const mat_elem_t *x, size_t n) {
+  MAT_AVX2_TYPE valpha = MAT_AVX2_DUP(alpha);
+
+  size_t i = 0;
+  for (; i + MAT_AVX2_WIDTH * 4 <= n; i += MAT_AVX2_WIDTH * 4) {
+    MAT_AVX2_TYPE vy0 = MAT_AVX2_LOAD(&y[i]);
+    MAT_AVX2_TYPE vy1 = MAT_AVX2_LOAD(&y[i + MAT_AVX2_WIDTH]);
+    MAT_AVX2_TYPE vy2 = MAT_AVX2_LOAD(&y[i + MAT_AVX2_WIDTH * 2]);
+    MAT_AVX2_TYPE vy3 = MAT_AVX2_LOAD(&y[i + MAT_AVX2_WIDTH * 3]);
+    MAT_AVX2_TYPE vx0 = MAT_AVX2_LOAD(&x[i]);
+    MAT_AVX2_TYPE vx1 = MAT_AVX2_LOAD(&x[i + MAT_AVX2_WIDTH]);
+    MAT_AVX2_TYPE vx2 = MAT_AVX2_LOAD(&x[i + MAT_AVX2_WIDTH * 2]);
+    MAT_AVX2_TYPE vx3 = MAT_AVX2_LOAD(&x[i + MAT_AVX2_WIDTH * 3]);
+    vy0 = MAT_AVX2_FMA(vy0, vx0, valpha);
+    vy1 = MAT_AVX2_FMA(vy1, vx1, valpha);
+    vy2 = MAT_AVX2_FMA(vy2, vx2, valpha);
+    vy3 = MAT_AVX2_FMA(vy3, vx3, valpha);
+    MAT_AVX2_STORE(&y[i], vy0);
+    MAT_AVX2_STORE(&y[i + MAT_AVX2_WIDTH], vy1);
+    MAT_AVX2_STORE(&y[i + MAT_AVX2_WIDTH * 2], vy2);
+    MAT_AVX2_STORE(&y[i + MAT_AVX2_WIDTH * 3], vy3);
+  }
+
+  for (; i + MAT_AVX2_WIDTH <= n; i += MAT_AVX2_WIDTH) {
+    MAT_AVX2_TYPE vy = MAT_AVX2_LOAD(&y[i]);
+    MAT_AVX2_TYPE vx = MAT_AVX2_LOAD(&x[i]);
+    vy = MAT_AVX2_FMA(vy, vx, valpha);
+    MAT_AVX2_STORE(&y[i], vy);
   }
 
   for (; i < n; i++) {
@@ -1048,6 +1145,50 @@ MAT_INTERNAL_STATIC mat_elem_t mat__dot_neon(const mat_elem_t *a,
   vsum2 = MAT_NEON_ADD(vsum2, vsum3);
   vsum0 = MAT_NEON_ADD(vsum0, vsum2);
   mat_elem_t result = MAT_NEON_ADDV(vsum0);
+
+  for (; i < n; i++) {
+    result += a[i] * b[i];
+  }
+  return result;
+}
+#endif
+
+#ifdef MAT_HAS_AVX2
+MAT_INTERNAL_STATIC mat_elem_t mat__dot_avx2(const mat_elem_t *a,
+                                             const mat_elem_t *b, size_t n) {
+  MAT_AVX2_TYPE vsum0 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE vsum1 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE vsum2 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE vsum3 = MAT_AVX2_DUP(0);
+
+  size_t i = 0;
+  for (; i + MAT_AVX2_WIDTH * 4 <= n; i += MAT_AVX2_WIDTH * 4) {
+    MAT_AVX2_TYPE va0 = MAT_AVX2_LOAD(&a[i]);
+    MAT_AVX2_TYPE va1 = MAT_AVX2_LOAD(&a[i + MAT_AVX2_WIDTH]);
+    MAT_AVX2_TYPE va2 = MAT_AVX2_LOAD(&a[i + MAT_AVX2_WIDTH * 2]);
+    MAT_AVX2_TYPE va3 = MAT_AVX2_LOAD(&a[i + MAT_AVX2_WIDTH * 3]);
+
+    MAT_AVX2_TYPE vb0 = MAT_AVX2_LOAD(&b[i]);
+    MAT_AVX2_TYPE vb1 = MAT_AVX2_LOAD(&b[i + MAT_AVX2_WIDTH]);
+    MAT_AVX2_TYPE vb2 = MAT_AVX2_LOAD(&b[i + MAT_AVX2_WIDTH * 2]);
+    MAT_AVX2_TYPE vb3 = MAT_AVX2_LOAD(&b[i + MAT_AVX2_WIDTH * 3]);
+
+    vsum0 = MAT_AVX2_FMA(vsum0, va0, vb0);
+    vsum1 = MAT_AVX2_FMA(vsum1, va1, vb1);
+    vsum2 = MAT_AVX2_FMA(vsum2, va2, vb2);
+    vsum3 = MAT_AVX2_FMA(vsum3, va3, vb3);
+  }
+
+  for (; i + MAT_AVX2_WIDTH <= n; i += MAT_AVX2_WIDTH) {
+    MAT_AVX2_TYPE va = MAT_AVX2_LOAD(&a[i]);
+    MAT_AVX2_TYPE vb = MAT_AVX2_LOAD(&b[i]);
+    vsum0 = MAT_AVX2_FMA(vsum0, va, vb);
+  }
+
+  vsum0 = MAT_AVX2_ADD(vsum0, vsum1);
+  vsum2 = MAT_AVX2_ADD(vsum2, vsum3);
+  vsum0 = MAT_AVX2_ADD(vsum0, vsum2);
+  mat_elem_t result = MAT_AVX2_ADDV(vsum0);
 
   for (; i < n; i++) {
     result += a[i] * b[i];
@@ -1954,8 +2095,8 @@ MAT_INTERNAL_STATIC void mat__outer_scalar(Mat *out, const Vec *v1,
   const mat_elem_t *a = v1->data;
   const mat_elem_t *b = v2->data;
 
-  for (size_t i = 0; i < m; i++) {
-    for (size_t j = 0; j < n; j++) {
+  for (size_t j = 0; j < n; j++) {
+    for (size_t i = 0; i < m; i++) {
       MAT_SET(out, i, j, a[i] * b[j]);
     }
   }
@@ -3470,13 +3611,21 @@ MAT_INTERNAL_STATIC mat_elem_t mat__norm_fro_neon(const Mat *a) {
     sum += v * v;
   }
 
-  return MAT_SQRT(sum);
+  // Not MAT_SQRT: sqrtf would narrow the sum to float and overflow
+  return sqrt(sum);
 }
 #endif
 
 MAT_INTERNAL_STATIC mat_elem_t mat__norm_fro_scalar(const Mat *a) {
   size_t len = a->rows * a->cols;
-  return MAT_SQRT(mat__dot_kernel(a->data, a->data, len));
+  double sum = 0;
+  for (size_t i = 0; i < len; i++) {
+    double v = a->data[i];
+    sum += v * v;
+  }
+
+  // Not MAT_SQRT: sqrtf would narrow the sum to float and overflow
+  return sqrt(sum);
 }
 
 MATDEF mat_elem_t mat_norm_fro(const Mat *a) {
@@ -3652,28 +3801,10 @@ MATDEF mat_elem_t mat_householder(Vec *v, mat_elem_t *tau, const Vec *x) {
   mat_elem_t *vd = v->data;
   const mat_elem_t *xd = x->data;
 
-  // Compute ||x||
-  mat_elem_t norm_sq = 0;
-#ifdef MAT_HAS_ARM_NEON
-  size_t i = 0;
-  MAT_NEON_TYPE vsum = MAT_NEON_DUP(0);
-  for (; i + MAT_NEON_WIDTH <= n; i += MAT_NEON_WIDTH) {
-    MAT_NEON_TYPE xi = MAT_NEON_LOAD(&xd[i]);
-    vsum = MAT_NEON_FMA(vsum, xi, xi);
-  }
-  norm_sq = MAT_NEON_ADDV(vsum);
-  for (; i < n; i++) {
-    norm_sq += xd[i] * xd[i];
-  }
-#else
-  for (size_t i = 0; i < n; i++) {
-    norm_sq += xd[i] * xd[i];
-  }
-#endif
+  mat_elem_t norm_x = mat_norm_fro(x);
 
-  mat_elem_t norm_x = MAT_SQRT(norm_sq);
-
-  if (norm_x < MAT_DEFAULT_EPSILON) {
+  // Exact zero only: an absolute cutoff breaks small-scale matrices
+  if (norm_x == 0) {
     *tau = 0;
     for (size_t i = 0; i < n; i++)
       vd[i] = 0;
@@ -3693,7 +3824,7 @@ MATDEF mat_elem_t mat_householder(Vec *v, mat_elem_t *tau, const Vec *x) {
 
 #ifdef MAT_HAS_ARM_NEON
   MAT_NEON_TYPE vv0_inv = MAT_NEON_DUP(v0_inv);
-  i = 1;
+  size_t i = 1;
   for (; i + MAT_NEON_WIDTH <= n; i += MAT_NEON_WIDTH) {
     MAT_NEON_TYPE xi = MAT_NEON_LOAD(&xd[i]);
     MAT_NEON_STORE(&vd[i], MAT_NEON_MUL(xi, vv0_inv));
@@ -4236,7 +4367,8 @@ MAT_INTERNAL_STATIC int mat__plu_blocked_(Mat *M, Perm *p) {
         swap_count++;
       }
 
-      if (MAT_FABS(col_k[k]) < MAT_DEFAULT_EPSILON)
+      // Exact zero only: an absolute cutoff breaks small-scale matrices
+      if (col_k[k] == 0)
         continue;
 
       mat_elem_t pivot_inv = 1.0f / col_k[k];
@@ -4343,7 +4475,7 @@ MAT_INTERNAL_STATIC int mat__lu_scalar(Mat *M, Perm *p, Perm *q) {
     }
 
     // Skip if pivot is zero (matrix is singular)
-    if (MAT_FABS(data[k * n + k]) < MAT_DEFAULT_EPSILON) {
+    if (data[k * n + k] == 0) {
       continue;
     }
 
@@ -4418,7 +4550,7 @@ MAT_INTERNAL_STATIC int mat__lu_neon(Mat *M, Perm *p, Perm *q) {
 
     // Skip if pivot is zero
     mat_elem_t *col_k = &data[k * n];
-    if (MAT_FABS(col_k[k]) < MAT_DEFAULT_EPSILON) {
+    if (col_k[k] == 0) {
       continue;
     }
 
@@ -4501,9 +4633,6 @@ MATDEF int mat_lu(const Mat *A, Mat *L, Mat *U, Perm *p, Perm *q) {
 #if defined(MAT_HAS_ARM_NEON)
   // Column-major LU decomposition (NEON optimized)
   swap_count = mat__lu_neon(M, p, q);
-#elif defined(MAT_HAS_AVX2)
-  // Column-major LU decomposition (AVX2 - future)
-  swap_count = mat_lu_avx2_(M, p, q);
 #else
   // Scalar fallback - column-major LU decomposition
   swap_count = 0;
@@ -4522,7 +4651,7 @@ MATDEF int mat_lu(const Mat *A, Mat *L, Mat *U, Perm *p, Perm *q) {
       }
     }
 
-    if (max_val < MAT_DEFAULT_EPSILON) continue;
+    if (max_val == 0) continue;
 
     // Swap rows in M and p
     if (pivot_row != k) {
@@ -4620,8 +4749,8 @@ MAT_INTERNAL_STATIC void mat__solve_tril_neon(Vec *x, const Mat *L,
     // x[j+1:n] -= x[j] * L[j+1:n, j] using axpy with Vec wrappers
     size_t rem = n - j - 1;
     if (rem > 0) {
-      Vec x_view = {.data = &x->data[j + 1], .rows = rem, .cols = 1};
-      Vec col_view = {.data = (mat_elem_t *)&Lj[j + 1], .rows = rem, .cols = 1};
+      Vec x_view = {.rows = rem, .cols = 1, .data = &x->data[j + 1]};
+      Vec col_view = {.rows = rem, .cols = 1, .data = (mat_elem_t *)&Lj[j + 1]};
       mat_axpy(&x_view, -x->data[j], &col_view);
     }
   }
@@ -4673,8 +4802,8 @@ MAT_INTERNAL_STATIC void mat__solve_tril_unit_neon(Vec *x, const Mat *L,
     // x[j+1:n] -= x[j] * L[j+1:n, j] using axpy with Vec wrappers
     size_t rem = n - j - 1;
     if (rem > 0) {
-      Vec x_view = {.data = &x->data[j + 1], .rows = rem, .cols = 1};
-      Vec col_view = {.data = (mat_elem_t *)&Lj[j + 1], .rows = rem, .cols = 1};
+      Vec x_view = {.rows = rem, .cols = 1, .data = &x->data[j + 1]};
+      Vec col_view = {.rows = rem, .cols = 1, .data = (mat_elem_t *)&Lj[j + 1]};
       mat_axpy(&x_view, -x->data[j], &col_view);
     }
   }
@@ -4716,8 +4845,8 @@ MAT_INTERNAL_STATIC void mat__solve_triu_neon(Vec *x, const Mat *U,
 
     // x[0:j] -= x[j] * U[0:j, j] using axpy with Vec wrappers
     if (j > 0) {
-      Vec x_view = {.data = x->data, .rows = j, .cols = 1};
-      Vec col_view = {.data = (mat_elem_t *)Uj, .rows = j, .cols = 1};
+      Vec x_view = {.rows = j, .cols = 1, .data = x->data};
+      Vec col_view = {.rows = j, .cols = 1, .data = (mat_elem_t *)Uj};
       mat_axpy(&x_view, -x->data[j], &col_view);
     }
   }
@@ -5564,8 +5693,6 @@ MAT_INTERNAL_STATIC void mat__transpose_block_(mat_elem_t *At, size_t ldat,
                                               size_t rows, size_t cols) {
 #if defined(MAT_HAS_ARM_NEON)
   mat__transpose_block_neon(At, ldat, A, lda, rows, cols);
-#elif defined(MAT_HAS_AVX2)
-  mat__transpose_block_avx2_(At, ldat, A, lda, rows, cols);  // Future
 #else
   mat__transpose_block_scalar(At, ldat, A, lda, rows, cols);
 #endif
@@ -7425,7 +7552,7 @@ MAT_INTERNAL_STATIC void mat__hessenberg_(Mat *A, mat_elem_t *Q, size_t ldq) {
     // Copy subcolumn to v (contiguous in column-major)
     memcpy(v_data, col_k, len * sizeof(mat_elem_t));
 
-    Vec v_sub = {.data = v_data, .rows = len, .cols = 1};
+    Vec v_sub = {.rows = len, .cols = 1, .data = v_data};
 
     // Compute Householder reflection
     mat_elem_t tau;
@@ -8542,8 +8669,8 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
 
     // Trailing matrix update: A[trail:n, trail:n] -= V*W' + W*V' using SYR2K
     if (trail_len > 1) {
-      Mat C_sub = {.data = &A[trail_start * n + trail_start],
-                   .rows = trail_len, .cols = trail_len};
+      Mat C_sub = {.rows = trail_len, .cols = trail_len,
+                   .data = &A[trail_start * n + trail_start]};
 
       // V and W_mat are stored with stride n, need contiguous copies for SYR2K
       mat_elem_t *V_trail = (mat_elem_t *)MAT_MALLOC(trail_len * kb * sizeof(mat_elem_t));
@@ -8556,8 +8683,8 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
                trail_len * sizeof(mat_elem_t));
       }
 
-      Mat V_t = {.data = V_trail, .rows = trail_len, .cols = kb};
-      Mat W_t = {.data = W_trail, .rows = trail_len, .cols = kb};
+      Mat V_t = {.rows = trail_len, .cols = kb, .data = V_trail};
+      Mat W_t = {.rows = trail_len, .cols = kb, .data = W_trail};
 
       mat_syr2k(&C_sub, &V_t, &W_t, -1.0, 1.0, 'L');
 

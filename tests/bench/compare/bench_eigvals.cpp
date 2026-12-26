@@ -1,16 +1,11 @@
 #include <cstdlib>
 #include <cstring>
 
-__attribute__((constructor))
-static void force_single_thread(void) {
-    setenv("OPENBLAS_NUM_THREADS", "1", 1);
-    setenv("OMP_NUM_THREADS", "1", 1);
-    setenv("GOTO_NUM_THREADS", "1", 1);
-}
-
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
 #include <lapacke.h>
+
+#include "openblas.h"
 
 #define ZAP_IMPLEMENTATION
 #include "zap.h"
@@ -96,7 +91,7 @@ void bench_openblas_sym(zap_bencher_t* b, void* param) {
         // Copy A to working buffer (SYEV is in-place)
         memcpy(ctx->A_lap->data, ctx->A->data, n * n * sizeof(Scalar));
         // Column-major, compute eigenvalues only ('N'), upper triangle ('U')
-        LAPACK_SYEV(LAPACK_COL_MAJOR, 'N', 'U', nn, ctx->A_lap->data, nn, ctx->eig_lap);
+        LAPACK_CHECK(LAPACK_SYEV(LAPACK_COL_MAJOR, 'N', 'U', nn, ctx->A_lap->data, nn, ctx->eig_lap));
         zap_black_box(ctx->eig_lap);
     });
 }
@@ -165,8 +160,8 @@ void bench_openblas_nonsym(zap_bencher_t* b, void* param) {
         // Copy A to working buffer (GEEV is in-place)
         memcpy(ctx->A_lap->data, ctx->A->data, n * n * sizeof(Scalar));
         // Column-major, no left eigenvectors ('N'), no right eigenvectors ('N')
-        LAPACK_GEEV(LAPACK_COL_MAJOR, 'N', 'N', nn, ctx->A_lap->data, nn,
-                    ctx->eig_real, ctx->eig_imag, nullptr, nn, nullptr, nn);
+        LAPACK_CHECK(LAPACK_GEEV(LAPACK_COL_MAJOR, 'N', 'N', nn, ctx->A_lap->data, nn,
+                    ctx->eig_real, ctx->eig_imag, nullptr, nn, nullptr, nn));
         zap_black_box(ctx->eig_real);
     });
 }
@@ -230,7 +225,7 @@ void bench_openblas_eigen_sym(zap_bencher_t* b, void* param) {
         // Copy A to working buffer (SYEV overwrites with eigenvectors)
         memcpy(ctx->A_lap->data, ctx->A->data, n * n * sizeof(Scalar));
         // Column-major, compute eigenvectors ('V'), upper triangle ('U')
-        LAPACK_SYEV(LAPACK_COL_MAJOR, 'V', 'U', nn, ctx->A_lap->data, nn, ctx->eig_lap);
+        LAPACK_CHECK(LAPACK_SYEV(LAPACK_COL_MAJOR, 'V', 'U', nn, ctx->A_lap->data, nn, ctx->eig_lap));
         zap_black_box(ctx->A_lap->data);
         zap_black_box(ctx->eig_lap);
     });
@@ -299,8 +294,8 @@ void bench_openblas_eigen_nonsym(zap_bencher_t* b, void* param) {
         // Copy A to working buffer (GEEV is in-place)
         memcpy(ctx->A_lap->data, ctx->A->data, n * n * sizeof(Scalar));
         // Column-major, no left eigenvectors ('N'), compute right eigenvectors ('V')
-        LAPACK_GEEV(LAPACK_COL_MAJOR, 'N', 'V', nn, ctx->A_lap->data, nn,
-                    ctx->eig_real, ctx->eig_imag, ctx->vl_lap, nn, ctx->vr_lap, nn);
+        LAPACK_CHECK(LAPACK_GEEV(LAPACK_COL_MAJOR, 'N', 'V', nn, ctx->A_lap->data, nn,
+                    ctx->eig_real, ctx->eig_imag, ctx->vl_lap, nn, ctx->vr_lap, nn));
         zap_black_box(ctx->vr_lap);
         zap_black_box(ctx->eig_real);
     });
@@ -310,6 +305,7 @@ int main(int argc, char** argv) {
     zap_parse_args(argc, argv);
     srand(42);
     Eigen::setNbThreads(1);
+    openblas_use_one_thread();
 
     size_t sizes[] = {32, 64, 128, 256};
     size_t num_sizes = sizeof(sizes) / sizeof(sizes[0]);

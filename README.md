@@ -35,38 +35,30 @@ Run `make bench` to compare scalar and NEON implementations:
 make bench (run standard benches)
 ```
 
-### vs Eigen
+### vs Eigen and OpenBLAS
 
-- Benchmarks against Eigen are in `tests/bench/eigen/` 
-- Requires Eigen installed
+The benchmarks in `tests/bench/compare/` time libmat against Eigen and OpenBLAS, all on one thread. They need Eigen 5, OpenBLAS and LAPACKE.
 
 ```bash
-# Example: build and run GEMM benchmark
-cd tests/bench/eigen
-c++ -O3 -I../../.. -I.. -I. -I/path/to/include/eigen3 bench_plu.cpp -o bench_plu && ./bench_plu
+make bench-compare                         # run all
+make bench-compare-gemm                    # run one
+make bench-compare BENCH_ARGS="--time 1s"  # pass options, see --help
 ```
 
-### vs OpenBLAS
+If `pkg-config` can't find Eigen 5, add `CXXFLAGS="-I. -I/path/to/eigen"`.
 
-- Benchmarks against OpenBLAS are in `tests/bench/openblas/`
-- **Important:** Homebrew's OpenBLAS ignores thread settings, giving unfair multi-threaded results. Build single-threaded OpenBLAS for accurate comparison:
+Homebrew's OpenBLAS includes LAPACKE, but it isn't on the default search path:
 
 ```bash
-# Build single-threaded OpenBLAS with LAPACK
-git clone --depth 1 https://github.com/OpenMathLib/OpenBLAS.git /tmp/OpenBLAS
-cd /tmp/OpenBLAS
-make -j8 libs USE_OPENMP=0 USE_THREAD=0 NO_SHARED=1
-make PREFIX=/path/to/libmat/deps/openblas USE_OPENMP=0 USE_THREAD=0 NO_SHARED=1 install
+brew install eigen openblas pkgconf
+make bench-compare CXXFLAGS="-I. -I$(brew --prefix openblas)/include" \
+  COMPARE_LDLIBS="-L$(brew --prefix openblas)/lib -lopenblas"
 ```
 
-Build flags:
-- `USE_THREAD=0` - Disable threading (critical for fair single-core benchmarks)
-- `USE_OPENMP=0` - Disable OpenMP
-- `NO_SHARED=1` - Static library only
-- `libs` target - Skip tests (avoids gfortran linking issues)
+On Windows, OpenBLAS 0.3.34 can crash on CPUs with AVX-512. Set `OPENBLAS_CORETYPE=Haswell` to use its AVX2 code instead, which is what the workflow does.
+
+The `bench` workflow runs them on Linux, macOS and Windows and puts a table for each in the run summary. libmat has SIMD kernels for ARM only, so x86 results time its scalar code. The workflow runs on pull requests that change the benchmarks. To run it on any other branch:
 
 ```bash
-# Run benchmark
-cd tests/bench/openblas
-cc -O3 -I../../.. -I.. -I../../../deps/openblas/include -L../../../deps/openblas/lib bench_gemm_blas.c -o bench_gemm -lopenblas && ./bench_gemm
+gh workflow run bench --ref my-branch
 ```

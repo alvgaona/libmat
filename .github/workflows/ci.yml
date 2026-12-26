@@ -11,16 +11,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         compiler: [gcc, clang]
+        flags: [""]
+        # Most x86 compilers skip the AVX2 kernels without these flags
+        include:
+          - { os: windows-latest, compiler: gcc, flags: -mavx2 -mfma }
+          - { os: windows-latest, compiler: clang, flags: -mavx2 -mfma -DMAT_DOUBLE_PRECISION }
+          - { os: ubuntu-latest, compiler: clang, flags: -mavx2 -mfma }
+          - { os: ubuntu-latest, compiler: gcc, flags: -mavx2 -mfma -DMAT_DOUBLE_PRECISION }
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
       - name: Build mat.c
-        run: ${{ matrix.compiler }} -O2 -Wall -Wextra -Werror -c mat.c -o mat.o
+        run: ${{ matrix.compiler }} ${{ matrix.flags }} -O2 -Wall -Wextra -Werror -c mat.c -o mat.o
+
+      - name: Build mat.c as C++
+        run: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }} ${{ matrix.flags }} -O2 -Wall -Werror -x c++ -c mat.c -o mat.o
 
       - name: Build and run tests
-        run: make check CC=${{ matrix.compiler }}
+        run: make check CC="${{ matrix.compiler }} ${{ matrix.flags }}"
 
   examples:
     runs-on: ubuntu-latest
@@ -39,8 +52,12 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Explicit because GCC on Ubuntu 26.04 enables AVX2 by default
+        arch: [x86-64, x86-64-v3]
     steps:
       - uses: actions/checkout@v4
 
       - name: Test with ASan and UBSan
-        run: make check CFLAGS="-fsanitize=address,undefined -g -Wall -Wextra -I."
+        run: make check CFLAGS="-march=${{ matrix.arch }} -fsanitize=address,undefined -g -Wall -Wextra -I."

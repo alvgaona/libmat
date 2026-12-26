@@ -135,6 +135,29 @@ static void test_solve_1x1(void) {
     TEST_END();
 }
 
+static void test_solve_small_scale(void) {
+    TEST_BEGIN("solve_small_scale");
+
+    // Well-conditioned, but every pivot is below MAT_DEFAULT_EPSILON
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1e-10f, 2e-10f,
+        3e-10f, 4e-10f
+    });
+    Vec *b = mat_vec_from(2, (mat_elem_t[]){5e-10f, 11e-10f});
+    Vec *x = mat_vec(2);
+
+    mat_solve(x, A, b);
+
+    CHECK_FLOAT_EQ_TOL(x->data[0], 1.0f, 1e-5f);
+    CHECK_FLOAT_EQ_TOL(x->data[1], 2.0f, 1e-5f);
+
+    mat_free_mat(A);
+    mat_free_mat(b);
+    mat_free_mat(x);
+
+    TEST_END();
+}
+
 int main(void) {
     srand(42);
 
@@ -142,6 +165,7 @@ int main(void) {
     test_solve_identity();
     test_solve_2x2();
     test_solve_3x3();
+    test_solve_small_scale();
     test_solve_verify_residual(10, "solve_random_10x10", 1e-4f);
     test_solve_verify_residual(50, "solve_random_50x50", 1e-3f);
     test_solve_verify_residual(100, "solve_random_100x100", 1e-2f);

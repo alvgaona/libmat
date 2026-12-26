@@ -73,6 +73,41 @@ static void test_lu_4x4(void) {
     TEST_END();
 }
 
+static void test_lu_small_scale(void) {
+    TEST_BEGIN("lu_small_scale");
+
+    // Well-conditioned, but every pivot is below MAT_DEFAULT_EPSILON
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1e-10f, 2e-10f,
+        3e-10f, 4e-10f
+    });
+
+    Mat *L = mat_mat(2, 2);
+    Mat *U = mat_mat(2, 2);
+    Perm *p = mat_perm(2);
+    Perm *q = mat_perm(2);
+
+    mat_lu(A, L, U, p, q);
+
+    Mat *PAQ = mat_mat(2, 2);
+    for (size_t i = 0; i < 2; i++) {
+        for (size_t j = 0; j < 2; j++) {
+            mat_set_at(PAQ, i, j, mat_at(A, p->data[i], q->data[j]));
+        }
+    }
+
+    Mat *LU = mat_rmul(L, U);
+
+    // Tolerance is relative to the 1e-10 scale of A
+    CHECK(mat_equals_tol(LU, PAQ, 1e-15f));
+
+    mat_free_mat(A); mat_free_mat(L); mat_free_mat(U);
+    mat_free_mat(PAQ); mat_free_mat(LU);
+    mat_free_perm(p); mat_free_perm(q);
+
+    TEST_END();
+}
+
 static void test_lu_random(size_t n, const char *name) {
     TEST_BEGIN(name);
 
@@ -111,6 +146,7 @@ static void test_lu_random(size_t n, const char *name) {
 int main(void) {
     test_lu_3x3();
     test_lu_4x4();
+    test_lu_small_scale();
     test_lu_random(10, "lu_random_10x10");
     test_lu_random(50, "lu_random_50x50");
     test_lu_random(100, "lu_random_100x100");

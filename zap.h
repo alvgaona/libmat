@@ -2786,7 +2786,7 @@ void zap_compare_end(zap_compare_ctx_t* ctx) {
 
     if (zap_g_config.json_output) {
         // JSON output for comparison
-        printf("{\"type\":\"comparison\",\"name\":\"%s\"", cmp_name);
+        printf("{\"type\":\"comparison\",\"group\":\"%s\",\"name\":\"%s\"", g->name, cmp_name);
         printf(",\"baseline_idx\":%zu", baseline_idx);
         printf(",\"implementations\":[");
 
