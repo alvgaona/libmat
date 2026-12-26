@@ -284,7 +284,7 @@ typedef float mat_elem_t;
 #ifdef MAT_EXPOSE_INTERNALS
 #define MAT_INTERNAL_STATIC
 #else
-#ifdef __GNUC__
+#if defined(__GNUC__) || defined(__clang__)
 #define MAT_INTERNAL_STATIC static __attribute__((unused))
 #else
 #define MAT_INTERNAL_STATIC static
