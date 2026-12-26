@@ -5178,20 +5178,17 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_scalar_(
         C[j * ldc + i] *= beta;
   }
 
-  // Rank-1 updates: C += alpha * A[:,p] * A[:,p]^T
-  for (size_t p = 0; p < k; p++) {
-    const mat_elem_t *Ap = &A[p * lda];  // Column p of A (contiguous)
-    for (size_t j = 0; j < m; j++) {
-      mat_elem_t scalar = alpha * Ap[j];
-      mat_elem_t *Cj = &C[j * ldc];  // Column j of C (contiguous)
-      for (size_t i = j; i < m; i++) {
-        Cj[i] += scalar * Ap[i];
-      }
+  // C[j:,j] += alpha * A[j,p] * A[j:,p], one column of C at a time
+  for (size_t j = 0; j < m; j++) {
+    for (size_t p = 0; p < k; p++) {
+      mat__axpy_kernel(&C[j * ldc + j], alpha * A[p * lda + j],
+                       &A[p * lda + j], m - j);
     }
   }
 }
 
-#ifdef MAT_HAS_ARM_NEON
+// The two kernels below need 4 lanes, so they are single precision only
+#if defined(MAT_HAS_ARM_NEON) && !defined(MAT_DOUBLE_PRECISION)
 // Column-major SYRK lower triangle - simple version for small problems
 MAT_INTERNAL_STATIC void mat__syrk_lower_unblocked_(
     mat_elem_t *C, size_t ldc, mat_elem_t alpha, const mat_elem_t *A,
@@ -5611,7 +5608,7 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_blocked_(
 MAT_INTERNAL_STATIC void mat__syrk_lower_(
     mat_elem_t *C, size_t ldc, mat_elem_t alpha, const mat_elem_t *A,
     size_t lda, size_t m, size_t k, mat_elem_t beta) {
-#ifdef MAT_HAS_ARM_NEON
+#if defined(MAT_HAS_ARM_NEON) && !defined(MAT_DOUBLE_PRECISION)
   if (m >= MAT_SYRK_BLOCK_THRESHOLD) {
     mat__syrk_lower_blocked_(C, ldc, alpha, A, lda, m, k, beta);
   } else {
