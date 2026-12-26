@@ -34,8 +34,9 @@ static const char *current_test_name = NULL;
     } \
 } while(0)
 
+// Written as !(diff < tol) because diff >= tol is false for NaN
 #define CHECK_FLOAT_EQ(a, b) do { \
-    if (fabsf((a) - (b)) >= 1e-6f) { \
+    if (!(fabsf((a) - (b)) < 1e-6f)) { \
         if (!current_test_failed) { \
             printf("  %s... FAILED\n", current_test_name); \
             printf("    -> %s:%d: CHECK_FLOAT_EQ(%s, %s) [%g != %g]\n", \
@@ -49,7 +50,7 @@ static const char *current_test_name = NULL;
 } while(0)
 
 #define CHECK_FLOAT_EQ_TOL(a, b, tol) do { \
-    if (fabsf((a) - (b)) >= (tol)) { \
+    if (!(fabsf((a) - (b)) < (tol))) { \
         if (!current_test_failed) { \
             printf("  %s... FAILED\n", current_test_name); \
             printf("    -> %s:%d: CHECK_FLOAT_EQ_TOL(%s, %s, %s) [%g != %g, tol=%g]\n", \
