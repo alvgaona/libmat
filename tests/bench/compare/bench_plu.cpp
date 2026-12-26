@@ -10,15 +10,10 @@
 #include <cstdlib>
 #include <cstring>
 
-__attribute__((constructor))
-static void force_single_thread(void) {
-    setenv("OPENBLAS_NUM_THREADS", "1", 1);
-    setenv("OMP_NUM_THREADS", "1", 1);
-    setenv("GOTO_NUM_THREADS", "1", 1);
-}
-
 #include <Eigen/Dense>
 #include <lapacke.h>
+
+#include "openblas.h"
 
 #define ZAP_IMPLEMENTATION
 #include "zap.h"
@@ -108,7 +103,7 @@ void bench_openblas(zap_bencher_t* b, void* param) {
         // Copy A to working buffer (GETRF is in-place)
         memcpy(ctx->A_lap->data, ctx->A->data, ctx->n * ctx->n * sizeof(Scalar));
         // Column-major
-        LAPACK_GETRF(LAPACK_COL_MAJOR, n, n, ctx->A_lap->data, n, ctx->ipiv);
+        LAPACK_CHECK(LAPACK_GETRF(LAPACK_COL_MAJOR, n, n, ctx->A_lap->data, n, ctx->ipiv));
         zap_black_box(ctx->A_lap->data);
     });
 }
@@ -117,6 +112,7 @@ int main(int argc, char** argv) {
     zap_parse_args(argc, argv);
     srand(42);
     Eigen::setNbThreads(1);
+    openblas_use_one_thread();
 
     zap_compare_group_t* g = zap_compare_group("plu");
     zap_compare_set_baseline(g, 2);  // OpenBLAS as baseline

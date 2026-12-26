@@ -116,18 +116,16 @@ COMPARE_BENCH_DIR = tests/bench/compare
 COMPARE_BENCHES = $(patsubst %.cpp,%,$(wildcard $(COMPARE_BENCH_DIR)/*.cpp))
 COMPARE_CXXFLAGS = $(CXXFLAGS) $(shell pkg-config --cflags eigen3 2>/dev/null) -O3 -I$(COMPARE_BENCH_DIR) -I$(ZAP_BENCH_DIR)
 COMPARE_LDLIBS = $(LDLIBS) -lopenblas -llapacke
-# A shared OpenBLAS starts its threads before the setenv in the benchmarks runs
-COMPARE_ENV = OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
-$(COMPARE_BENCH_DIR)/%: $(COMPARE_BENCH_DIR)/%.cpp zap.h mat.h
+$(COMPARE_BENCH_DIR)/%: $(COMPARE_BENCH_DIR)/%.cpp $(COMPARE_BENCH_DIR)/openblas.h zap.h mat.h
 	$(CXX) $(COMPARE_CXXFLAGS) -o $@ $< $(COMPARE_LDLIBS)
 
 # BENCH_ARGS goes to every benchmark, e.g. BENCH_ARGS="--json --time 1s"
 bench-compare: $(COMPARE_BENCHES)
-	@for b in $(COMPARE_BENCHES); do $(COMPARE_ENV) ./$$b $(BENCH_ARGS) || exit 1; done
+	@for b in $(COMPARE_BENCHES); do ./$$b $(BENCH_ARGS) || exit 1; done
 
 bench-compare-%: $(COMPARE_BENCH_DIR)/bench_%
-	$(COMPARE_ENV) ./$< $(BENCH_ARGS)
+	./$< $(BENCH_ARGS)
 
 clean:
 	find examples tests -type f ! -name "*.c" ! -name "*.cpp" ! -name "*.h" -delete
