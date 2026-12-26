@@ -47,6 +47,8 @@ make bench-compare BENCH_ARGS="--time 1s"  # pass options, see --help
 
 If `pkg-config` can't find Eigen 5, add `CXXFLAGS="-I. -I/path/to/eigen"`.
 
+On x86, add `-mavx2 -mfma` to `CXXFLAGS`. Without them, libmat runs its scalar code and Eigen only uses SSE2.
+
 Homebrew's OpenBLAS includes LAPACKE, but it isn't on the default search path:
 
 ```bash
@@ -57,7 +59,7 @@ make bench-compare CXXFLAGS="-I. -I$(brew --prefix openblas)/include" \
 
 On Windows, OpenBLAS 0.3.34 can crash on CPUs with AVX-512. Set `OPENBLAS_CORETYPE=Haswell` to use its AVX2 code instead, which is what the workflow does.
 
-The `bench` workflow runs them on Linux, macOS and Windows and puts a table for each in the run summary. libmat has SIMD kernels for ARM only, so x86 results time its scalar code. The workflow runs on pull requests that change the benchmarks. To run it on any other branch:
+The `bench` workflow runs them on Linux, macOS and Windows and puts a table for each in the run summary. On x86, libmat only has AVX2 kernels for `dot` and `axpy`, so functions that use neither run scalar code. The workflow runs on pull requests that change the benchmarks. To run it on any other branch:
 
 ```bash
 gh workflow run bench --ref my-branch
