@@ -1,5 +1,7 @@
 #define MATDEF static inline
 #define MAT_IMPLEMENTATION
+// Low enough for the tests to reach the blocked reduction
+#define MAT_TRIDIAG_BLOCK_THRESHOLD 128
 #include "mat.h"
 #include "test.h"
 

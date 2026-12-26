@@ -8486,9 +8486,9 @@ MAT_INTERNAL_STATIC void mat__trevc_(Mat *V, const Mat *T) {
 #define MAT_TRIDIAG_BLOCK_SIZE 64
 #endif
 
-// Threshold for using blocked algorithm (smaller matrices use unblocked)
+// Threshold for using blocked algorithm (unblocked is faster on smaller matrices)
 #ifndef MAT_TRIDIAG_BLOCK_THRESHOLD
-#define MAT_TRIDIAG_BLOCK_THRESHOLD 128
+#define MAT_TRIDIAG_BLOCK_THRESHOLD 512
 #endif
 
 // Unblocked tridiagonalization - used for small matrices and within blocks
