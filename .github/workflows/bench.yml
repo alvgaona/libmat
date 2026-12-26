@@ -19,8 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # x86 compilers skip the AVX2 code in libmat and Eigen without -mavx2 -mfma
         include:
           - os: ubuntu-latest
+            cxxflags: -mavx2 -mfma
             ldlibs: -lopenblas -llapacke -lm
           # Not 24.04, its OpenBLAS 0.3.26 reports impossibly fast Cholesky times here
           - os: ubuntu-26.04-arm
@@ -30,7 +32,7 @@ jobs:
             ldlibs: -L/opt/homebrew/opt/openblas/lib -lopenblas
           - os: windows-latest
             shell: msys2 {0}
-            cxxflags: -I/clang64/include/openblas
+            cxxflags: -mavx2 -mfma -I/clang64/include/openblas
             ldlibs: -lopenblas -lpthread
     defaults:
       run:
