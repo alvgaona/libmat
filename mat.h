@@ -3804,28 +3804,10 @@ MATDEF mat_elem_t mat_householder(Vec *v, mat_elem_t *tau, const Vec *x) {
   mat_elem_t *vd = v->data;
   const mat_elem_t *xd = x->data;
 
-  // Compute ||x||
-  mat_elem_t norm_sq = 0;
-#ifdef MAT_HAS_ARM_NEON
-  size_t i = 0;
-  MAT_NEON_TYPE vsum = MAT_NEON_DUP(0);
-  for (; i + MAT_NEON_WIDTH <= n; i += MAT_NEON_WIDTH) {
-    MAT_NEON_TYPE xi = MAT_NEON_LOAD(&xd[i]);
-    vsum = MAT_NEON_FMA(vsum, xi, xi);
-  }
-  norm_sq = MAT_NEON_ADDV(vsum);
-  for (; i < n; i++) {
-    norm_sq += xd[i] * xd[i];
-  }
-#else
-  for (size_t i = 0; i < n; i++) {
-    norm_sq += xd[i] * xd[i];
-  }
-#endif
+  mat_elem_t norm_x = mat_norm_fro(x);
 
-  mat_elem_t norm_x = MAT_SQRT(norm_sq);
-
-  if (norm_x < MAT_DEFAULT_EPSILON) {
+  // Exact zero only: an absolute cutoff breaks small-scale matrices
+  if (norm_x == 0) {
     *tau = 0;
     for (size_t i = 0; i < n; i++)
       vd[i] = 0;
@@ -3845,7 +3827,7 @@ MATDEF mat_elem_t mat_householder(Vec *v, mat_elem_t *tau, const Vec *x) {
 
 #ifdef MAT_HAS_ARM_NEON
   MAT_NEON_TYPE vv0_inv = MAT_NEON_DUP(v0_inv);
-  i = 1;
+  size_t i = 1;
   for (; i + MAT_NEON_WIDTH <= n; i += MAT_NEON_WIDTH) {
     MAT_NEON_TYPE xi = MAT_NEON_LOAD(&xd[i]);
     MAT_NEON_STORE(&vd[i], MAT_NEON_MUL(xi, vv0_inv));

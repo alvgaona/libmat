@@ -131,6 +131,39 @@ void test_qr_random_100x50(void) {
     TEST_END();
 }
 
+// 1e-7 is below MAT_DEFAULT_EPSILON. Squaring 1e-30 or 1e25 underflows or
+// overflows a float.
+static void test_qr_scaled(mat_elem_t scale, const char *name) {
+    TEST_BEGIN(name);
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+         2, -1, -2,
+        -4,  6,  3,
+        -4, -2,  8
+    });
+    Mat *sA = mat_rscale(A, scale);
+    Mat *Q = mat_mat(3, 3);
+    Mat *R = mat_mat(3, 3);
+
+    mat_qr(sA, Q, R);
+    mat_scale(R, 1 / scale);
+
+    CHECK(is_orthogonal(Q));
+    CHECK(is_upper_triangular(R));
+
+    // Compare elements directly so that NaN fails
+    Mat *QR = mat_rmul(Q, R);
+    for (size_t i = 0; i < 9; i++) {
+        CHECK(MAT_FABS(QR->data[i] - A->data[i]) < 1e-5f);
+    }
+
+    mat_free_mat(A);
+    mat_free_mat(sA);
+    mat_free_mat(Q);
+    mat_free_mat(R);
+    mat_free_mat(QR);
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_qr:\n");
 
@@ -138,6 +171,9 @@ int main(void) {
     test_qr_4x3();
     test_qr_identity();
     test_qr_random_100x50();
+    test_qr_scaled(1e-7f, "mat_qr small values");
+    test_qr_scaled(1e-30f, "mat_qr tiny values");
+    test_qr_scaled(1e25f, "mat_qr large values");
 
     TEST_SUMMARY();
 }
