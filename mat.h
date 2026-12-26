@@ -5620,6 +5620,19 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_(
 }
 #undef MAT_SYRK_BLOCK_THRESHOLD
 
+// Swaps the lower and upper triangles of C. The SYRK kernels only update the
+// lower one, so calling this before and after them updates the upper instead.
+MAT_INTERNAL_STATIC void mat__swap_triangles_(mat_elem_t *C, size_t ldc,
+                                              size_t n) {
+  for (size_t j = 0; j < n; j++) {
+    for (size_t i = j + 1; i < n; i++) {
+      mat_elem_t tmp = C[j * ldc + i];
+      C[j * ldc + i] = C[i * ldc + j];
+      C[i * ldc + j] = tmp;
+    }
+  }
+}
+
 // Transpose: At[i,p] = A[p,i] - Scalar implementation
 MAT_INTERNAL_STATIC void
 mat__transpose_block_scalar(mat_elem_t *At, size_t ldat, const mat_elem_t *A,
@@ -5655,16 +5668,16 @@ MAT_INTERNAL_STATIC void mat__transpose_block_neon(mat_elem_t *At, size_t ldat,
       // 4x4 transpose for single precision
       MAT_NEON_TYPE r2 = MAT_NEON_LOAD(&A[(p + 2) * lda + i]);
       MAT_NEON_TYPE r3 = MAT_NEON_LOAD(&A[(p + 3) * lda + i]);
-      // First stage: zip pairs
-      MAT_NEON_TYPE z01_lo = MAT_NEON_ZIP1(r0, r1);
-      MAT_NEON_TYPE z01_hi = MAT_NEON_ZIP2(r0, r1);
-      MAT_NEON_TYPE z23_lo = MAT_NEON_ZIP1(r2, r3);
-      MAT_NEON_TYPE z23_hi = MAT_NEON_ZIP2(r2, r3);
+      // First stage: zip rows two apart
+      MAT_NEON_TYPE z02_lo = MAT_NEON_ZIP1(r0, r2);
+      MAT_NEON_TYPE z02_hi = MAT_NEON_ZIP2(r0, r2);
+      MAT_NEON_TYPE z13_lo = MAT_NEON_ZIP1(r1, r3);
+      MAT_NEON_TYPE z13_hi = MAT_NEON_ZIP2(r1, r3);
       // Second stage: zip again to complete transpose
-      MAT_NEON_TYPE t0 = MAT_NEON_ZIP1(z01_lo, z23_lo);
-      MAT_NEON_TYPE t1 = MAT_NEON_ZIP2(z01_lo, z23_lo);
-      MAT_NEON_TYPE t2 = MAT_NEON_ZIP1(z01_hi, z23_hi);
-      MAT_NEON_TYPE t3 = MAT_NEON_ZIP2(z01_hi, z23_hi);
+      MAT_NEON_TYPE t0 = MAT_NEON_ZIP1(z02_lo, z13_lo);
+      MAT_NEON_TYPE t1 = MAT_NEON_ZIP2(z02_lo, z13_lo);
+      MAT_NEON_TYPE t2 = MAT_NEON_ZIP1(z02_hi, z13_hi);
+      MAT_NEON_TYPE t3 = MAT_NEON_ZIP2(z02_hi, z13_hi);
       MAT_NEON_STORE(&At[(i + 0) * ldat + p], t0);
       MAT_NEON_STORE(&At[(i + 1) * ldat + p], t1);
       MAT_NEON_STORE(&At[(i + 2) * ldat + p], t2);
@@ -5712,11 +5725,11 @@ MAT_INTERNAL_STATIC void mat__syrk_t_lower_(mat_elem_t *C, size_t ldc,
   mat_elem_t *At = (mat_elem_t *)mat_scratch_alloc_(n * k * sizeof(mat_elem_t));
 #endif
 
-  // Fast blocked transpose
-  mat__transpose_block_(At, k, A, lda, n, k);
+  // Fast blocked transpose, At is n x k in column-major order
+  mat__transpose_block_(At, n, A, lda, k, n);
 
   // Use optimized lower SYRK
-  mat__syrk_lower_(C, ldc, alpha, At, k, n, k, beta);
+  mat__syrk_lower_(C, ldc, alpha, At, n, n, k, beta);
 
 #ifndef MAT_NO_SCRATCH
   mat_scratch_reset_();
@@ -5732,16 +5745,9 @@ MAT_INTERNAL_STATIC void mat__syrk_t_upper_(mat_elem_t *C, size_t ldc,
                                            const mat_elem_t *A, size_t lda,
                                            size_t n, size_t k,
                                            mat_elem_t beta) {
-  // Compute lower triangle then copy to upper
-  // (Upper-specific kernel was removed with row-major code)
+  mat__swap_triangles_(C, ldc, n);
   mat__syrk_t_lower_(C, ldc, alpha, A, lda, n, k, beta);
-
-  // Copy lower to upper (column-major: C[i,j] = C[j*ldc + i])
-  for (size_t j = 0; j < n; j++) {
-    for (size_t i = j + 1; i < n; i++) {
-      C[i * ldc + j] = C[j * ldc + i];
-    }
-  }
+  mat__swap_triangles_(C, ldc, n);
 }
 
 // Column-major SYRK: C = alpha * A * A^T + beta * C
@@ -5756,15 +5762,9 @@ MAT_INTERNAL_STATIC void mat__syrk_neon(Mat *C, const Mat *A,
   if (uplo == 'L' || uplo == 'l') {
     mat__syrk_lower_(C->data, n, alpha, A->data, n, n, k, beta);
   } else {
-    // For upper triangle, compute lower triangle and copy
-    // (Since upper-specific kernel was removed with row-major code)
+    mat__swap_triangles_(C->data, n, n);
     mat__syrk_lower_(C->data, n, alpha, A->data, n, n, k, beta);
-    // Copy lower to upper
-    for (size_t i = 0; i < n; i++) {
-      for (size_t j = i + 1; j < n; j++) {
-        C->data[i * n + j] = C->data[j * n + i];
-      }
-    }
+    mat__swap_triangles_(C->data, n, n);
   }
 }
 #endif
