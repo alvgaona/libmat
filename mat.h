@@ -205,7 +205,7 @@ typedef float mat_elem_t;
 #define MAT_NEON_MAX vmaxq_f64
 #define MAT_NEON_MAXV vmaxvq_f64
 #define MAT_NEON_ABD vabdq_f64
-#define MAT_NEON_CGT vcgtq_f64
+#define MAT_NEON_CLE vcleq_f64
 #define MAT_NEON_CEQ vceqq_f64
 #define MAT_NEON_ORR_U vorrq_u64
 #define MAT_NEON_AND_U vandq_u64
@@ -236,7 +236,7 @@ typedef float mat_elem_t;
 #define MAT_NEON_MAX vmaxq_f32
 #define MAT_NEON_MAXV vmaxvq_f32
 #define MAT_NEON_ABD vabdq_f32
-#define MAT_NEON_CGT vcgtq_f32
+#define MAT_NEON_CLE vcleq_f32
 #define MAT_NEON_CEQ vceqq_f32
 #define MAT_NEON_ORR_U vorrq_u32
 #define MAT_NEON_AND_U vandq_u32
@@ -503,10 +503,11 @@ MATDEF void mat_print(const Mat *m);
 
 /* Comparison */
 
-// Exact equality. Returns true if all elements are bitwise equal.
+// Approximate equality with tolerance MAT_DEFAULT_EPSILON.
 MATDEF bool mat_equals(const Mat *a, const Mat *b);
 
-// Approximate equality. Returns true if max|a-b| < epsilon.
+// Approximate equality. Returns true if max|a-b| <= epsilon.
+// NaN is not equal to anything. Infinities of the same sign are equal.
 MATDEF bool mat_equals_tol(const Mat *a, const Mat *b, mat_elem_t epsilon);
 
 /* Element-wise Unary */
@@ -1609,6 +1610,16 @@ MATDEF bool mat_equals(const Mat *a, const Mat *b) {
 }
 
 #ifdef MAT_HAS_ARM_NEON
+// Mask of equal lanes. NaN fails both tests; a == b keeps inf equal to inf.
+MAT_INTERNAL_STATIC MAT_NEON_UTYPE mat__equals_mask_neon(const mat_elem_t *a,
+                                                         const mat_elem_t *b,
+                                                         MAT_NEON_TYPE eps) {
+  MAT_NEON_TYPE va = MAT_NEON_LOAD(a);
+  MAT_NEON_TYPE vb = MAT_NEON_LOAD(b);
+  return MAT_NEON_ORR_U(MAT_NEON_CLE(MAT_NEON_ABD(va, vb), eps),
+                        MAT_NEON_CEQ(va, vb));
+}
+
 MAT_INTERNAL_STATIC bool mat__equals_tol_neon(const Mat *a, const Mat *b,
                                              mat_elem_t epsilon) {
   size_t n = a->rows * a->cols;
@@ -1618,43 +1629,30 @@ MAT_INTERNAL_STATIC bool mat__equals_tol_neon(const Mat *a, const Mat *b,
 
   size_t i = 0;
   for (; i + MAT_NEON_WIDTH * 4 <= n; i += MAT_NEON_WIDTH * 4) {
-    MAT_NEON_TYPE diff0 =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i), MAT_NEON_LOAD(pb + i));
-    MAT_NEON_TYPE diff1 = MAT_NEON_ABD(MAT_NEON_LOAD(pa + i + MAT_NEON_WIDTH),
-                                       MAT_NEON_LOAD(pb + i + MAT_NEON_WIDTH));
-    MAT_NEON_TYPE diff2 =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i + MAT_NEON_WIDTH * 2),
-                     MAT_NEON_LOAD(pb + i + MAT_NEON_WIDTH * 2));
-    MAT_NEON_TYPE diff3 =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i + MAT_NEON_WIDTH * 3),
-                     MAT_NEON_LOAD(pb + i + MAT_NEON_WIDTH * 3));
+    MAT_NEON_UTYPE eq0 = mat__equals_mask_neon(pa + i, pb + i, eps);
+    MAT_NEON_UTYPE eq1 = mat__equals_mask_neon(pa + i + MAT_NEON_WIDTH,
+                                               pb + i + MAT_NEON_WIDTH, eps);
+    MAT_NEON_UTYPE eq2 = mat__equals_mask_neon(
+        pa + i + MAT_NEON_WIDTH * 2, pb + i + MAT_NEON_WIDTH * 2, eps);
+    MAT_NEON_UTYPE eq3 = mat__equals_mask_neon(
+        pa + i + MAT_NEON_WIDTH * 3, pb + i + MAT_NEON_WIDTH * 3, eps);
 
-    MAT_NEON_UTYPE gt0 = MAT_NEON_CGT(diff0, eps);
-    MAT_NEON_UTYPE gt1 = MAT_NEON_CGT(diff1, eps);
-    MAT_NEON_UTYPE gt2 = MAT_NEON_CGT(diff2, eps);
-    MAT_NEON_UTYPE gt3 = MAT_NEON_CGT(diff3, eps);
+    MAT_NEON_UTYPE all01 = MAT_NEON_AND_U(eq0, eq1);
+    MAT_NEON_UTYPE all23 = MAT_NEON_AND_U(eq2, eq3);
+    MAT_NEON_UTYPE all = MAT_NEON_AND_U(all01, all23);
 
-    MAT_NEON_UTYPE any01 = MAT_NEON_ORR_U(gt0, gt1);
-    MAT_NEON_UTYPE any23 = MAT_NEON_ORR_U(gt2, gt3);
-    MAT_NEON_UTYPE any = MAT_NEON_ORR_U(any01, any23);
-
-    if (MAT_NEON_MAXV_U(any) != 0)
+    if (MAT_NEON_MAXV_U(MAT_NEON_MVN_U(all)) != 0)
       return false;
   }
 
   for (; i + MAT_NEON_WIDTH <= n; i += MAT_NEON_WIDTH) {
-    MAT_NEON_TYPE diff =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i), MAT_NEON_LOAD(pb + i));
-    MAT_NEON_UTYPE gt = MAT_NEON_CGT(diff, eps);
-    if (MAT_NEON_MAXV_U(gt) != 0)
+    MAT_NEON_UTYPE eq = mat__equals_mask_neon(pa + i, pb + i, eps);
+    if (MAT_NEON_MAXV_U(MAT_NEON_MVN_U(eq)) != 0)
       return false;
   }
 
   for (; i < n; i++) {
-    mat_elem_t diff = pa[i] - pb[i];
-    if (diff < 0)
-      diff = -diff;
-    if (diff > epsilon)
+    if (!(MAT_FABS(pa[i] - pb[i]) <= epsilon) && pa[i] != pb[i])
       return false;
   }
 
@@ -1666,10 +1664,9 @@ MAT_INTERNAL_STATIC bool mat__equals_tol_scalar(const Mat *a, const Mat *b,
                                                mat_elem_t epsilon) {
   size_t n = a->rows * a->cols;
   for (size_t i = 0; i < n; i++) {
-    mat_elem_t diff = a->data[i] - b->data[i];
-    if (diff < 0)
-      diff = -diff;
-    if (diff > epsilon)
+    // NaN fails both tests; a == b keeps inf equal to inf.
+    if (!(MAT_FABS(a->data[i] - b->data[i]) <= epsilon) &&
+        a->data[i] != b->data[i])
       return false;
   }
   return true;
@@ -5178,20 +5175,17 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_scalar_(
         C[j * ldc + i] *= beta;
   }
 
-  // Rank-1 updates: C += alpha * A[:,p] * A[:,p]^T
-  for (size_t p = 0; p < k; p++) {
-    const mat_elem_t *Ap = &A[p * lda];  // Column p of A (contiguous)
-    for (size_t j = 0; j < m; j++) {
-      mat_elem_t scalar = alpha * Ap[j];
-      mat_elem_t *Cj = &C[j * ldc];  // Column j of C (contiguous)
-      for (size_t i = j; i < m; i++) {
-        Cj[i] += scalar * Ap[i];
-      }
+  // C[j:,j] += alpha * A[j,p] * A[j:,p], one column of C at a time
+  for (size_t j = 0; j < m; j++) {
+    for (size_t p = 0; p < k; p++) {
+      mat__axpy_kernel(&C[j * ldc + j], alpha * A[p * lda + j],
+                       &A[p * lda + j], m - j);
     }
   }
 }
 
-#ifdef MAT_HAS_ARM_NEON
+// The two kernels below need 4 lanes, so they are single precision only
+#if defined(MAT_HAS_ARM_NEON) && !defined(MAT_DOUBLE_PRECISION)
 // Column-major SYRK lower triangle - simple version for small problems
 MAT_INTERNAL_STATIC void mat__syrk_lower_unblocked_(
     mat_elem_t *C, size_t ldc, mat_elem_t alpha, const mat_elem_t *A,
@@ -5611,7 +5605,7 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_blocked_(
 MAT_INTERNAL_STATIC void mat__syrk_lower_(
     mat_elem_t *C, size_t ldc, mat_elem_t alpha, const mat_elem_t *A,
     size_t lda, size_t m, size_t k, mat_elem_t beta) {
-#ifdef MAT_HAS_ARM_NEON
+#if defined(MAT_HAS_ARM_NEON) && !defined(MAT_DOUBLE_PRECISION)
   if (m >= MAT_SYRK_BLOCK_THRESHOLD) {
     mat__syrk_lower_blocked_(C, ldc, alpha, A, lda, m, k, beta);
   } else {
@@ -5622,6 +5616,19 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_(
 #endif
 }
 #undef MAT_SYRK_BLOCK_THRESHOLD
+
+// Swaps the lower and upper triangles of C. The SYRK kernels only update the
+// lower one, so calling this before and after them updates the upper instead.
+MAT_INTERNAL_STATIC void mat__swap_triangles_(mat_elem_t *C, size_t ldc,
+                                              size_t n) {
+  for (size_t j = 0; j < n; j++) {
+    for (size_t i = j + 1; i < n; i++) {
+      mat_elem_t tmp = C[j * ldc + i];
+      C[j * ldc + i] = C[i * ldc + j];
+      C[i * ldc + j] = tmp;
+    }
+  }
+}
 
 // Transpose: At[i,p] = A[p,i] - Scalar implementation
 MAT_INTERNAL_STATIC void
@@ -5658,16 +5665,16 @@ MAT_INTERNAL_STATIC void mat__transpose_block_neon(mat_elem_t *At, size_t ldat,
       // 4x4 transpose for single precision
       MAT_NEON_TYPE r2 = MAT_NEON_LOAD(&A[(p + 2) * lda + i]);
       MAT_NEON_TYPE r3 = MAT_NEON_LOAD(&A[(p + 3) * lda + i]);
-      // First stage: zip pairs
-      MAT_NEON_TYPE z01_lo = MAT_NEON_ZIP1(r0, r1);
-      MAT_NEON_TYPE z01_hi = MAT_NEON_ZIP2(r0, r1);
-      MAT_NEON_TYPE z23_lo = MAT_NEON_ZIP1(r2, r3);
-      MAT_NEON_TYPE z23_hi = MAT_NEON_ZIP2(r2, r3);
+      // First stage: zip rows two apart
+      MAT_NEON_TYPE z02_lo = MAT_NEON_ZIP1(r0, r2);
+      MAT_NEON_TYPE z02_hi = MAT_NEON_ZIP2(r0, r2);
+      MAT_NEON_TYPE z13_lo = MAT_NEON_ZIP1(r1, r3);
+      MAT_NEON_TYPE z13_hi = MAT_NEON_ZIP2(r1, r3);
       // Second stage: zip again to complete transpose
-      MAT_NEON_TYPE t0 = MAT_NEON_ZIP1(z01_lo, z23_lo);
-      MAT_NEON_TYPE t1 = MAT_NEON_ZIP2(z01_lo, z23_lo);
-      MAT_NEON_TYPE t2 = MAT_NEON_ZIP1(z01_hi, z23_hi);
-      MAT_NEON_TYPE t3 = MAT_NEON_ZIP2(z01_hi, z23_hi);
+      MAT_NEON_TYPE t0 = MAT_NEON_ZIP1(z02_lo, z13_lo);
+      MAT_NEON_TYPE t1 = MAT_NEON_ZIP2(z02_lo, z13_lo);
+      MAT_NEON_TYPE t2 = MAT_NEON_ZIP1(z02_hi, z13_hi);
+      MAT_NEON_TYPE t3 = MAT_NEON_ZIP2(z02_hi, z13_hi);
       MAT_NEON_STORE(&At[(i + 0) * ldat + p], t0);
       MAT_NEON_STORE(&At[(i + 1) * ldat + p], t1);
       MAT_NEON_STORE(&At[(i + 2) * ldat + p], t2);
@@ -5715,11 +5722,11 @@ MAT_INTERNAL_STATIC void mat__syrk_t_lower_(mat_elem_t *C, size_t ldc,
   mat_elem_t *At = (mat_elem_t *)mat_scratch_alloc_(n * k * sizeof(mat_elem_t));
 #endif
 
-  // Fast blocked transpose
-  mat__transpose_block_(At, k, A, lda, n, k);
+  // Fast blocked transpose, At is n x k in column-major order
+  mat__transpose_block_(At, n, A, lda, k, n);
 
   // Use optimized lower SYRK
-  mat__syrk_lower_(C, ldc, alpha, At, k, n, k, beta);
+  mat__syrk_lower_(C, ldc, alpha, At, n, n, k, beta);
 
 #ifndef MAT_NO_SCRATCH
   mat_scratch_reset_();
@@ -5735,16 +5742,9 @@ MAT_INTERNAL_STATIC void mat__syrk_t_upper_(mat_elem_t *C, size_t ldc,
                                            const mat_elem_t *A, size_t lda,
                                            size_t n, size_t k,
                                            mat_elem_t beta) {
-  // Compute lower triangle then copy to upper
-  // (Upper-specific kernel was removed with row-major code)
+  mat__swap_triangles_(C, ldc, n);
   mat__syrk_t_lower_(C, ldc, alpha, A, lda, n, k, beta);
-
-  // Copy lower to upper (column-major: C[i,j] = C[j*ldc + i])
-  for (size_t j = 0; j < n; j++) {
-    for (size_t i = j + 1; i < n; i++) {
-      C[i * ldc + j] = C[j * ldc + i];
-    }
-  }
+  mat__swap_triangles_(C, ldc, n);
 }
 
 // Column-major SYRK: C = alpha * A * A^T + beta * C
@@ -5759,15 +5759,9 @@ MAT_INTERNAL_STATIC void mat__syrk_neon(Mat *C, const Mat *A,
   if (uplo == 'L' || uplo == 'l') {
     mat__syrk_lower_(C->data, n, alpha, A->data, n, n, k, beta);
   } else {
-    // For upper triangle, compute lower triangle and copy
-    // (Since upper-specific kernel was removed with row-major code)
+    mat__swap_triangles_(C->data, n, n);
     mat__syrk_lower_(C->data, n, alpha, A->data, n, n, k, beta);
-    // Copy lower to upper
-    for (size_t i = 0; i < n; i++) {
-      for (size_t j = i + 1; j < n; j++) {
-        C->data[i * n + j] = C->data[j * n + i];
-      }
-    }
+    mat__swap_triangles_(C->data, n, n);
   }
 }
 #endif

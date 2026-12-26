@@ -20,6 +20,8 @@ jobs:
           - { os: windows-latest, compiler: clang, flags: -mavx2 -mfma -DMAT_DOUBLE_PRECISION }
           - { os: ubuntu-latest, compiler: clang, flags: -mavx2 -mfma }
           - { os: ubuntu-latest, compiler: gcc, flags: -mavx2 -mfma -DMAT_DOUBLE_PRECISION }
+          - { os: macos-latest, compiler: clang, flags: -DMAT_DOUBLE_PRECISION }
+          - { os: ubuntu-26.04-arm, compiler: gcc, flags: -DMAT_DOUBLE_PRECISION }
     defaults:
       run:
         shell: bash
