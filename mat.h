@@ -4333,7 +4333,8 @@ MAT_INTERNAL_STATIC int mat__plu_blocked_(Mat *M, Perm *p) {
         swap_count++;
       }
 
-      if (MAT_FABS(col_k[k]) < MAT_DEFAULT_EPSILON)
+      // Exact zero only: an absolute cutoff breaks small-scale matrices
+      if (col_k[k] == 0)
         continue;
 
       mat_elem_t pivot_inv = 1.0f / col_k[k];
@@ -4440,7 +4441,7 @@ MAT_INTERNAL_STATIC int mat__lu_scalar(Mat *M, Perm *p, Perm *q) {
     }
 
     // Skip if pivot is zero (matrix is singular)
-    if (MAT_FABS(data[k * n + k]) < MAT_DEFAULT_EPSILON) {
+    if (data[k * n + k] == 0) {
       continue;
     }
 
@@ -4515,7 +4516,7 @@ MAT_INTERNAL_STATIC int mat__lu_neon(Mat *M, Perm *p, Perm *q) {
 
     // Skip if pivot is zero
     mat_elem_t *col_k = &data[k * n];
-    if (MAT_FABS(col_k[k]) < MAT_DEFAULT_EPSILON) {
+    if (col_k[k] == 0) {
       continue;
     }
 
@@ -4616,7 +4617,7 @@ MATDEF int mat_lu(const Mat *A, Mat *L, Mat *U, Perm *p, Perm *q) {
       }
     }
 
-    if (max_val < MAT_DEFAULT_EPSILON) continue;
+    if (max_val == 0) continue;
 
     // Swap rows in M and p
     if (pivot_row != k) {
