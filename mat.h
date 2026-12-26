@@ -205,7 +205,7 @@ typedef float mat_elem_t;
 #define MAT_NEON_MAX vmaxq_f64
 #define MAT_NEON_MAXV vmaxvq_f64
 #define MAT_NEON_ABD vabdq_f64
-#define MAT_NEON_CGT vcgtq_f64
+#define MAT_NEON_CLE vcleq_f64
 #define MAT_NEON_CEQ vceqq_f64
 #define MAT_NEON_ORR_U vorrq_u64
 #define MAT_NEON_AND_U vandq_u64
@@ -236,7 +236,7 @@ typedef float mat_elem_t;
 #define MAT_NEON_MAX vmaxq_f32
 #define MAT_NEON_MAXV vmaxvq_f32
 #define MAT_NEON_ABD vabdq_f32
-#define MAT_NEON_CGT vcgtq_f32
+#define MAT_NEON_CLE vcleq_f32
 #define MAT_NEON_CEQ vceqq_f32
 #define MAT_NEON_ORR_U vorrq_u32
 #define MAT_NEON_AND_U vandq_u32
@@ -503,10 +503,11 @@ MATDEF void mat_print(const Mat *m);
 
 /* Comparison */
 
-// Exact equality. Returns true if all elements are bitwise equal.
+// Approximate equality with tolerance MAT_DEFAULT_EPSILON.
 MATDEF bool mat_equals(const Mat *a, const Mat *b);
 
-// Approximate equality. Returns true if max|a-b| < epsilon.
+// Approximate equality. Returns true if max|a-b| <= epsilon.
+// NaN is not equal to anything. Infinities of the same sign are equal.
 MATDEF bool mat_equals_tol(const Mat *a, const Mat *b, mat_elem_t epsilon);
 
 /* Element-wise Unary */
@@ -1609,6 +1610,16 @@ MATDEF bool mat_equals(const Mat *a, const Mat *b) {
 }
 
 #ifdef MAT_HAS_ARM_NEON
+// Mask of equal lanes. NaN fails both tests; a == b keeps inf equal to inf.
+MAT_INTERNAL_STATIC MAT_NEON_UTYPE mat__equals_mask_neon(const mat_elem_t *a,
+                                                         const mat_elem_t *b,
+                                                         MAT_NEON_TYPE eps) {
+  MAT_NEON_TYPE va = MAT_NEON_LOAD(a);
+  MAT_NEON_TYPE vb = MAT_NEON_LOAD(b);
+  return MAT_NEON_ORR_U(MAT_NEON_CLE(MAT_NEON_ABD(va, vb), eps),
+                        MAT_NEON_CEQ(va, vb));
+}
+
 MAT_INTERNAL_STATIC bool mat__equals_tol_neon(const Mat *a, const Mat *b,
                                              mat_elem_t epsilon) {
   size_t n = a->rows * a->cols;
@@ -1618,43 +1629,30 @@ MAT_INTERNAL_STATIC bool mat__equals_tol_neon(const Mat *a, const Mat *b,
 
   size_t i = 0;
   for (; i + MAT_NEON_WIDTH * 4 <= n; i += MAT_NEON_WIDTH * 4) {
-    MAT_NEON_TYPE diff0 =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i), MAT_NEON_LOAD(pb + i));
-    MAT_NEON_TYPE diff1 = MAT_NEON_ABD(MAT_NEON_LOAD(pa + i + MAT_NEON_WIDTH),
-                                       MAT_NEON_LOAD(pb + i + MAT_NEON_WIDTH));
-    MAT_NEON_TYPE diff2 =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i + MAT_NEON_WIDTH * 2),
-                     MAT_NEON_LOAD(pb + i + MAT_NEON_WIDTH * 2));
-    MAT_NEON_TYPE diff3 =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i + MAT_NEON_WIDTH * 3),
-                     MAT_NEON_LOAD(pb + i + MAT_NEON_WIDTH * 3));
+    MAT_NEON_UTYPE eq0 = mat__equals_mask_neon(pa + i, pb + i, eps);
+    MAT_NEON_UTYPE eq1 = mat__equals_mask_neon(pa + i + MAT_NEON_WIDTH,
+                                               pb + i + MAT_NEON_WIDTH, eps);
+    MAT_NEON_UTYPE eq2 = mat__equals_mask_neon(
+        pa + i + MAT_NEON_WIDTH * 2, pb + i + MAT_NEON_WIDTH * 2, eps);
+    MAT_NEON_UTYPE eq3 = mat__equals_mask_neon(
+        pa + i + MAT_NEON_WIDTH * 3, pb + i + MAT_NEON_WIDTH * 3, eps);
 
-    MAT_NEON_UTYPE gt0 = MAT_NEON_CGT(diff0, eps);
-    MAT_NEON_UTYPE gt1 = MAT_NEON_CGT(diff1, eps);
-    MAT_NEON_UTYPE gt2 = MAT_NEON_CGT(diff2, eps);
-    MAT_NEON_UTYPE gt3 = MAT_NEON_CGT(diff3, eps);
+    MAT_NEON_UTYPE all01 = MAT_NEON_AND_U(eq0, eq1);
+    MAT_NEON_UTYPE all23 = MAT_NEON_AND_U(eq2, eq3);
+    MAT_NEON_UTYPE all = MAT_NEON_AND_U(all01, all23);
 
-    MAT_NEON_UTYPE any01 = MAT_NEON_ORR_U(gt0, gt1);
-    MAT_NEON_UTYPE any23 = MAT_NEON_ORR_U(gt2, gt3);
-    MAT_NEON_UTYPE any = MAT_NEON_ORR_U(any01, any23);
-
-    if (MAT_NEON_MAXV_U(any) != 0)
+    if (MAT_NEON_MAXV_U(MAT_NEON_MVN_U(all)) != 0)
       return false;
   }
 
   for (; i + MAT_NEON_WIDTH <= n; i += MAT_NEON_WIDTH) {
-    MAT_NEON_TYPE diff =
-        MAT_NEON_ABD(MAT_NEON_LOAD(pa + i), MAT_NEON_LOAD(pb + i));
-    MAT_NEON_UTYPE gt = MAT_NEON_CGT(diff, eps);
-    if (MAT_NEON_MAXV_U(gt) != 0)
+    MAT_NEON_UTYPE eq = mat__equals_mask_neon(pa + i, pb + i, eps);
+    if (MAT_NEON_MAXV_U(MAT_NEON_MVN_U(eq)) != 0)
       return false;
   }
 
   for (; i < n; i++) {
-    mat_elem_t diff = pa[i] - pb[i];
-    if (diff < 0)
-      diff = -diff;
-    if (diff > epsilon)
+    if (!(MAT_FABS(pa[i] - pb[i]) <= epsilon) && pa[i] != pb[i])
       return false;
   }
 
@@ -1666,10 +1664,9 @@ MAT_INTERNAL_STATIC bool mat__equals_tol_scalar(const Mat *a, const Mat *b,
                                                mat_elem_t epsilon) {
   size_t n = a->rows * a->cols;
   for (size_t i = 0; i < n; i++) {
-    mat_elem_t diff = a->data[i] - b->data[i];
-    if (diff < 0)
-      diff = -diff;
-    if (diff > epsilon)
+    // NaN fails both tests; a == b keeps inf equal to inf.
+    if (!(MAT_FABS(a->data[i] - b->data[i]) <= epsilon) &&
+        a->data[i] != b->data[i])
       return false;
   }
   return true;

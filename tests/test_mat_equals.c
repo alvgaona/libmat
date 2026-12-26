@@ -74,6 +74,47 @@ void test_mat_equals_zeros(void) {
     TEST_END();
 }
 
+// 21 elements reach the unrolled, single-vector and tail loops of the NEON
+// kernel in both precisions.
+void test_mat_equals_nan(void) {
+    TEST_BEGIN("mat_equals NaN is never equal");
+    Mat *a = mat_ones(3, 7);
+    Mat *b = mat_ones(3, 7);
+
+    for (size_t i = 0; i < 21; i++) {
+        b->data[i] = NAN;
+        CHECK(!mat_equals(a, b));
+        CHECK(!mat_equals(b, a));
+        CHECK(!mat_equals(b, b));
+        b->data[i] = 1;
+    }
+    CHECK(mat_equals(a, b));
+
+    mat_free_mat(a);
+    mat_free_mat(b);
+    TEST_END();
+}
+
+void test_mat_equals_inf(void) {
+    TEST_BEGIN("mat_equals infinities");
+    Mat *a = mat_ones(3, 7);
+    Mat *b = mat_ones(3, 7);
+
+    for (size_t i = 0; i < 21; i++) {
+        a->data[i] = INFINITY;
+        CHECK(!mat_equals(a, b));
+        b->data[i] = INFINITY;
+        CHECK(mat_equals(a, b));
+        b->data[i] = -INFINITY;
+        CHECK(!mat_equals(a, b));
+        a->data[i] = b->data[i] = 1;
+    }
+
+    mat_free_mat(a);
+    mat_free_mat(b);
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_equals:\n");
 
@@ -83,6 +124,8 @@ int main(void) {
     test_mat_equals_different_dims();
     test_mat_equals_tol();
     test_mat_equals_zeros();
+    test_mat_equals_nan();
+    test_mat_equals_inf();
 
     TEST_SUMMARY();
 }
