@@ -70,3 +70,11 @@ Build flags:
 cd tests/bench/openblas
 cc -O3 -I../../.. -I.. -I../../../deps/openblas/include -L../../../deps/openblas/lib bench_gemm_blas.c -o bench_gemm -lopenblas && ./bench_gemm
 ```
+
+### vs Blood
+
+Compares compilers on the same plain GEMM loops in C and [Blood](https://github.com/anomalyco/blood), with no hand-written SIMD on either side. The "Blood sliced" row avoids bounds checks in the inner loop, to show what they cost. Requires the `blood` command. On Windows, use a MinGW GCC.
+
+```bash
+make bench-blood CC=gcc
+```

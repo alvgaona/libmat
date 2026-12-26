@@ -1,0 +1,30 @@
+namespace gemm
+
+/// `c = a * b`, column-major n x n. Same loops as gemm_c in bench_gemm.c.
+@export("gemm_blood")
+pub fn gemm(n: u64, a: [f32], b: [f32], mut c: [f32]) {
+    for i in 0..n * n { c[i] = 0.0 }
+    for j in 0..n {
+        for k in 0..n {
+            let bkj = b[j * n + k]
+            for i in 0..n { c[j * n + i] += a[k * n + i] * bkj }
+        }
+    }
+}
+
+/// Same as `gemm`, but slices each column once so the inner loop needs no bounds checks.
+@export("gemm_blood_sliced")
+pub fn gemm_sliced(n: u64, a: [f32], b: [f32], mut c: [f32]) {
+    for i in 0..n * n { c[i] = 0.0 }
+    for j in 0..n {
+        for k in 0..n {
+            axpy(mut c[j * n..(j + 1) * n], b[j * n + k], a[k * n..(k + 1) * n])
+        }
+    }
+}
+
+/// `y += alpha * x`
+priv fn axpy(mut y: [f32], alpha: f32, x: [f32]) {
+    let src = x[0..y.len()]
+    for i in 0..y.len() { y[i] += src[i] * alpha }
+}

@@ -31,7 +31,8 @@ ZAP_BENCHES = $(ZAP_BENCH_DIR)/bench_zap_blas1 \
         bench bench-zap bench-zap-blas1 bench-zap-blas2 bench-zap-blas3 \
         bench-zap-reductions bench-zap-decomp bench-zap-solvers \
         bench-zap-matrix-ops bench-zap-advanced bench-zap-trsv \
-        bench-zap-elementwise bench-zap-stats bench-zap-norms bench-zap-misc
+        bench-zap-elementwise bench-zap-stats bench-zap-norms bench-zap-misc \
+        bench-blood
 
 all: examples test
 
@@ -121,6 +122,26 @@ bench-compare-eigvals: $(COMPARE_BENCH_DIR)/bench_eigvals
 bench-compare-svd: $(COMPARE_BENCH_DIR)/bench_svd
 	./$(COMPARE_BENCH_DIR)/bench_svd
 
+# Blood comparison (needs the Blood toolchain: https://github.com/anomalyco/blood)
+BLOOD ?= blood
+BLOOD_BENCH_DIR = tests/bench/blood
+ifeq ($(OS),Windows_NT)
+BLOOD_EMIT = cdylib
+BLOOD_LIB = $(BLOOD_BENCH_DIR)/gemm.dll
+else
+BLOOD_EMIT = staticlib
+BLOOD_LIB = $(BLOOD_BENCH_DIR)/gemm.a
+endif
+
+$(BLOOD_LIB): $(BLOOD_BENCH_DIR)/gemm.blood $(BLOOD_BENCH_DIR)/package.blood
+	cd $(BLOOD_BENCH_DIR) && BLOOD_CPU=native $(BLOOD) build gemm --emit $(BLOOD_EMIT) -o $(notdir $@)
+
+$(BLOOD_BENCH_DIR)/bench_gemm: $(BLOOD_BENCH_DIR)/bench_gemm.c $(BLOOD_LIB) zap.h mat.h
+	$(CC) $(CFLAGS) -O3 -march=native -o $@ $< $(BLOOD_LIB) $(LDLIBS)
+
+bench-blood: $(BLOOD_BENCH_DIR)/bench_gemm
+	./$(BLOOD_BENCH_DIR)/bench_gemm
+
 clean:
-	find examples tests -type f ! -name "*.c" ! -name "*.cpp" ! -name "*.h" -delete
+	find examples tests -type f ! -name "*.c" ! -name "*.cpp" ! -name "*.h" ! -name "*.blood" -delete
 	rm -rf examples/*.dSYM tests/*.dSYM

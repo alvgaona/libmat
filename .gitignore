@@ -9,6 +9,7 @@ tests/**/*
 !tests/**/*.c
 !tests/**/*.cpp
 !tests/**/*.h
+!tests/**/*.blood
 
 # Example binaries (ignore all, keep .c)
 examples/*

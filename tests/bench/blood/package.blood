@@ -1,0 +1,1 @@
+Package { name: "gemm", caps: [], ffi: Ffi { symbols: ["gemm_blood", "gemm_blood_sliced"] } }
