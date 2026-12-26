@@ -37,12 +37,12 @@ make bench (run standard benches)
 
 ### vs Eigen and OpenBLAS
 
-The benchmarks in `tests/bench/compare/` time libmat against Eigen and OpenBLAS, all on one thread. They need Clang, Eigen 5, OpenBLAS and LAPACKE.
+The benchmarks in `tests/bench/compare/` time libmat against Eigen and OpenBLAS, all on one thread. They need Eigen 5, OpenBLAS and LAPACKE.
 
 ```bash
-make bench-compare CXX=clang++                         # run all
-make bench-compare-gemm CXX=clang++                    # run one
-make bench-compare CXX=clang++ BENCH_ARGS="--time 1s"  # pass options, see --help
+make bench-compare                         # run all
+make bench-compare-gemm                    # run one
+make bench-compare BENCH_ARGS="--time 1s"  # pass options, see --help
 ```
 
 If `pkg-config` can't find Eigen 5, add `CXXFLAGS="-I. -I/path/to/eigen"`.

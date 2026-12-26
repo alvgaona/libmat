@@ -29,6 +29,9 @@ jobs:
       - name: Build mat.c
         run: ${{ matrix.compiler }} ${{ matrix.flags }} -O2 -Wall -Wextra -Werror -c mat.c -o mat.o
 
+      - name: Build mat.c as C++
+        run: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }} ${{ matrix.flags }} -O2 -Wall -Werror -x c++ -c mat.c -o mat.o
+
       - name: Build and run tests
         run: make check CC="${{ matrix.compiler }} ${{ matrix.flags }}"
 

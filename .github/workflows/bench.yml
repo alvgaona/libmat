@@ -69,7 +69,7 @@ jobs:
         shell: bash
         run: git clone --depth 1 --branch 5.0.1 https://gitlab.com/libeigen/eigen.git deps/eigen
 
-      # clang because g++ rejects the designated initializers in mat.h
+      # clang so every system uses the same compiler
       - name: Run benchmarks
         run: |
           make -s -j4 bench-compare CXX=clang++ \
