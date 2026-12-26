@@ -19,11 +19,8 @@
 #include <arm_neon.h>
 #endif
 
-// x86 AVX2 detection
-#if defined(__AVX2__)
-#define MAT_HAS_AVX2
-#include <immintrin.h>
-#endif
+// x86 AVX2: MAT_HAS_AVX2 stays undefined until the _avx2 kernels exist, so x86
+// builds (including -mavx2) use the scalar kernels
 
 // Architecture indicator macro - shows which SIMD backend is active
 // Usage: printf("libmat using: %s\n", MAT_ARCH);
