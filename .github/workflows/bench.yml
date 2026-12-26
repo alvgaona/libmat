@@ -1,0 +1,43 @@
+name: bench
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/bench-summary.jq
+      - .github/workflows/bench.yml
+      - Makefile
+      - tests/bench/compare/**
+      - zap.h
+
+jobs:
+  compare:
+    # ARM because libmat only has NEON kernels, x86 would time its scalar fallback
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The serial OpenBLAS keeps every library on one thread.
+      # The benchmarks need Eigen 5 and Ubuntu 24.04 packages 3.4.
+      - name: Install Eigen and OpenBLAS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-serial-dev liblapacke-dev
+          git clone --depth 1 --branch 5.0.1 https://gitlab.com/libeigen/eigen.git deps/eigen
+
+      # clang because g++ rejects the designated initializers in mat.h
+      - name: Run benchmarks
+        shell: bash # turns on pipefail, so a crash isn't hidden by tee
+        run: |
+          make -s -j"$(nproc)" bench-compare CXX=clang++ CXXFLAGS="-I. -Ideps/eigen" \
+            BENCH_ARGS="--json --warmup 200ms --time 1s" | tee bench.jsonl
+
+      - name: Write summary
+        run: |
+          {
+            lscpu | grep 'Model name'
+            echo
+            jq -rsf .github/bench-summary.jq bench.jsonl
+          } >> "$GITHUB_STEP_SUMMARY"
