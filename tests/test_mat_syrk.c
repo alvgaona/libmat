@@ -2,78 +2,72 @@
 #define MAT_IMPLEMENTATION
 #include "mat.h"
 #include "test.h"
+#include <stdlib.h>
 
-// Sizes around the SIMD widths, and past the size where blocking starts
-static const size_t sizes[] = {1, 2, 3, 4, 5, 8, 9, 17, 100};
-#define NUM_SIZES (sizeof(sizes) / sizeof(sizes[0]))
-
-// The requested triangle must match mat_gemm on an explicit transpose, and the
-// other one must not change
-static bool syrk_matches_gemm(size_t rows, size_t cols, bool trans, char uplo) {
-    Mat *A = mat_mat(rows, cols);
-    Mat *At = mat_mat(cols, rows);
-    // Small integers, so every sum is exact
-    for (size_t i = 0; i < rows * cols; i++)
-        A->data[i] = (mat_elem_t)(i * 7 % 11) - 5;
-    mat_t(At, A);
-
-    size_t n = trans ? cols : rows;
+// Whole numbers keep every result exact, so == is safe
+static bool syrk_matches(size_t n, size_t k, mat_elem_t beta, bool trans,
+                         char uplo) {
+    Mat *A = trans ? mat_mat(k, n) : mat_mat(n, k);
     Mat *C = mat_mat(n, n);
-    for (size_t i = 0; i < n * n; i++)
-        C->data[i] = (mat_elem_t)(i * 5 % 13);  // Not symmetric
-    Mat *before = mat_rdeep_copy(C);
-    Mat *expected = mat_rdeep_copy(C);
+    for (size_t i = 0; i < n * k; i++) {
+        A->data[i] = (mat_elem_t)(rand() % 9 - 4);
+    }
+    for (size_t i = 0; i < n * n; i++) {
+        C->data[i] = (mat_elem_t)(i % 5);
+    }
+
     if (trans) {
-        mat_syrk_t(C, A, 1, 2, uplo);
-        mat_gemm(expected, 1, At, A, 2);
+        mat_syrk_t(C, A, -2, beta, uplo);
     } else {
-        mat_syrk(C, A, 1, 2, uplo);
-        mat_gemm(expected, 1, A, At, 2);
+        mat_syrk(C, A, -2, beta, uplo);
     }
 
     bool ok = true;
-    for (size_t i = 0; i < n; i++)
-        for (size_t j = 0; j < n; j++) {
-            bool requested = uplo == 'L' ? i >= j : i <= j;
-            ok = ok && MAT_AT(C, i, j) ==
-                           MAT_AT(requested ? expected : before, i, j);
+    for (size_t j = 0; j < n; j++) {
+        for (size_t i = 0; i < n; i++) {
+            mat_elem_t expected = (mat_elem_t)((j * n + i) % 5);
+            // The other triangle must not change
+            if (uplo == 'L' ? i >= j : i <= j) {
+                mat_elem_t sum = 0;
+                for (size_t p = 0; p < k; p++) {
+                    sum += trans ? mat_at(A, p, i) * mat_at(A, p, j)
+                                 : mat_at(A, i, p) * mat_at(A, j, p);
+                }
+                expected = beta * expected - 2 * sum;
+            }
+            ok = ok && mat_at(C, i, j) == expected;
         }
+    }
 
     mat_free_mat(A);
-    mat_free_mat(At);
     mat_free_mat(C);
-    mat_free_mat(before);
-    mat_free_mat(expected);
     return ok;
 }
 
-void test_mat_syrk(void) {
-    TEST_BEGIN("mat_syrk matches mat_gemm");
-    for (size_t r = 0; r < NUM_SIZES; r++) {
-        for (size_t c = 0; c < NUM_SIZES; c++) {
-            CHECK(syrk_matches_gemm(sizes[r], sizes[c], false, 'L'));
-            CHECK(syrk_matches_gemm(sizes[r], sizes[c], false, 'U'));
-        }
-    }
-    TEST_END();
-}
+static void test_syrk_sizes(const char *name, bool trans, char uplo) {
+    TEST_BEGIN(name);
+    // The blocked kernel starts at n = 96 and splits k every 32
+    size_t ns[] = {1, 2, 3, 4, 5, 7, 8, 13, 95, 96, 101, 110};
+    size_t ks[] = {1, 2, 3, 4, 7, 32, 37};
 
-void test_mat_syrk_t(void) {
-    TEST_BEGIN("mat_syrk_t matches mat_gemm");
-    for (size_t r = 0; r < NUM_SIZES; r++) {
-        for (size_t c = 0; c < NUM_SIZES; c++) {
-            CHECK(syrk_matches_gemm(sizes[r], sizes[c], true, 'L'));
-            CHECK(syrk_matches_gemm(sizes[r], sizes[c], true, 'U'));
+    for (size_t a = 0; a < sizeof(ns) / sizeof(ns[0]); a++) {
+        for (size_t b = 0; b < sizeof(ks) / sizeof(ks[0]); b++) {
+            for (int beta = 0; beta <= 2; beta++) {
+                CHECK(syrk_matches(ns[a], ks[b], (mat_elem_t)beta, trans,
+                                   uplo));
+            }
         }
     }
     TEST_END();
 }
 
 int main(void) {
-    printf("mat_syrk:\n");
+    printf("mat_syrk (%s):\n", MAT_ARCH);
 
-    test_mat_syrk();
-    test_mat_syrk_t();
+    test_syrk_sizes("mat_syrk lower sizes", false, 'L');
+    test_syrk_sizes("mat_syrk upper sizes", false, 'U');
+    test_syrk_sizes("mat_syrk_t lower sizes", true, 'L');
+    test_syrk_sizes("mat_syrk_t upper sizes", true, 'U');
 
     TEST_SUMMARY();
 }
