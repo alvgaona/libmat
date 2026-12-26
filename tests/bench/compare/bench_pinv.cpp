@@ -65,7 +65,7 @@ void bench_eigen(zap_bencher_t* b, void* param) {
     zap_bencher_set_throughput_elements(b, flops);
 
     ZAP_ITER(b, {
-        EigenJacobiSVD svd(*ctx->eA, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        EigenJacobiSVD svd(*ctx->eA);
         EigenMatrix eB = svd.solve(EigenMatrix::Identity(ctx->m, ctx->m));
         Scalar* ptr = eB.data();
         zap_black_box(ptr);

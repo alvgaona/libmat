@@ -34,7 +34,8 @@ ZAP_BENCHES = $(ZAP_BENCH_DIR)/bench_zap_blas1 \
         bench bench-zap bench-zap-blas1 bench-zap-blas2 bench-zap-blas3 \
         bench-zap-reductions bench-zap-decomp bench-zap-solvers \
         bench-zap-matrix-ops bench-zap-advanced bench-zap-trsv \
-        bench-zap-elementwise bench-zap-stats bench-zap-norms bench-zap-misc
+        bench-zap-elementwise bench-zap-stats bench-zap-norms bench-zap-misc \
+        bench-compare
 
 all: examples test
 
@@ -112,17 +113,19 @@ bench-zap-misc: $(ZAP_BENCH_DIR)/bench_zap_misc
 
 # Compare benchmarks (vs Eigen and OpenBLAS)
 COMPARE_BENCH_DIR = tests/bench/compare
-COMPARE_CXXFLAGS = $(CXXFLAGS) -O3 -I$(COMPARE_BENCH_DIR) -I$(ZAP_BENCH_DIR)
+COMPARE_BENCHES = $(patsubst %.cpp,%,$(wildcard $(COMPARE_BENCH_DIR)/*.cpp))
+COMPARE_CXXFLAGS = $(CXXFLAGS) $(shell pkg-config --cflags eigen3 2>/dev/null) -O3 -I$(COMPARE_BENCH_DIR) -I$(ZAP_BENCH_DIR)
 COMPARE_LDLIBS = $(LDLIBS) -lopenblas -llapacke
 
-$(COMPARE_BENCH_DIR)/%: $(COMPARE_BENCH_DIR)/%.cpp $(ZAP_BENCH_DIR)/zap.h mat.h
+$(COMPARE_BENCH_DIR)/%: $(COMPARE_BENCH_DIR)/%.cpp $(COMPARE_BENCH_DIR)/openblas.h zap.h mat.h
 	$(CXX) $(COMPARE_CXXFLAGS) -o $@ $< $(COMPARE_LDLIBS)
 
-bench-compare-eigvals: $(COMPARE_BENCH_DIR)/bench_eigvals
-	./$(COMPARE_BENCH_DIR)/bench_eigvals
+# BENCH_ARGS goes to every benchmark, e.g. BENCH_ARGS="--json --time 1s"
+bench-compare: $(COMPARE_BENCHES)
+	@for b in $(COMPARE_BENCHES); do ./$$b $(BENCH_ARGS) || { echo "$$b failed with exit code $$?" >&2; exit 1; }; done
 
-bench-compare-svd: $(COMPARE_BENCH_DIR)/bench_svd
-	./$(COMPARE_BENCH_DIR)/bench_svd
+bench-compare-%: $(COMPARE_BENCH_DIR)/bench_%
+	./$< $(BENCH_ARGS)
 
 clean:
 	find examples tests -type f ! -name "*.c" ! -name "*.cpp" ! -name "*.h" -delete
