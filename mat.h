@@ -2771,17 +2771,14 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
   // Scale C by beta first
   mat__scal_kernel(C->data, beta, M * N);
 
-  // ikj loop order for cache-friendly access (row-major)
-  // For column-major, jki would be better, but this still works correctly
+  // jki loop order: the inner loop walks down a column, which is contiguous
 #ifdef MAT_HAS_OPENMP
 #pragma omp parallel for schedule(static) if (M * N * K >= MAT_OMP_THRESHOLD)
 #endif
-  for (size_t i = 0; i < M; i++) {
+  for (size_t j = 0; j < N; j++) {
     for (size_t k = 0; k < K; k++) {
-      mat_elem_t aik = alpha * MAT_AT(A, i, k);
-      for (size_t j = 0; j < N; j++) {
-        MAT_SET(C, i, j, MAT_AT(C, i, j) + aik * MAT_AT(B, k, j));
-      }
+      mat__axpy_kernel(&C->data[j * M], alpha * MAT_AT(B, k, j),
+                       &A->data[k * M], M);
     }
   }
 }
