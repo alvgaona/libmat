@@ -63,8 +63,12 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Explicit because GCC on Ubuntu 26.04 enables AVX2 by default
+        arch: [x86-64, x86-64-v3]
     steps:
       - uses: actions/checkout@v4
 
       - name: Test with ASan and UBSan
-        run: make check CFLAGS="-fsanitize=address,undefined -g -Wall -Wextra -I."
+        run: make check CFLAGS="-march=${{ matrix.arch }} -fsanitize=address,undefined -g -Wall -Wextra -I."
