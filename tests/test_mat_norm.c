@@ -103,6 +103,30 @@ void test_mat_norm_fro_ones(void) {
     TEST_END();
 }
 
+void test_mat_norm_fro_large(void) {
+    TEST_BEGIN("mat_norm_fro large values");
+    Mat *a = mat_mat(3, 3);
+    mat_fill(a, 1e20f);
+
+    // The squares overflow float, the norm doesn't: sqrt(9 * 1e40) = 3e20
+    CHECK_FLOAT_EQ(mat_norm_fro(a) / 3e20f, 1);
+
+    mat_free_mat(a);
+    TEST_END();
+}
+
+void test_mat_norm_fro_tiny(void) {
+    TEST_BEGIN("mat_norm_fro tiny values");
+    Mat *a = mat_mat(3, 3);
+    mat_fill(a, 1e-30f);
+
+    // The squares underflow float, the norm doesn't: sqrt(9 * 1e-60) = 3e-30
+    CHECK_FLOAT_EQ(mat_norm_fro(a) / 3e-30f, 1);
+
+    mat_free_mat(a);
+    TEST_END();
+}
+
 void test_mat_norm_p1(void) {
     TEST_BEGIN("mat_norm p=1");
     Mat *a = mat_from(2, 2, (mat_elem_t[]){1, -2, 3, -4});
@@ -155,6 +179,8 @@ int main(void) {
     test_mat_norm_fro_basic();
     test_mat_norm_fro_negative();
     test_mat_norm_fro_ones();
+    test_mat_norm_fro_large();
+    test_mat_norm_fro_tiny();
     test_mat_norm_p1();
     test_mat_norm_p2();
     test_mat_norm2_wrapper();

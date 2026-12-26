@@ -3473,13 +3473,21 @@ MAT_INTERNAL_STATIC mat_elem_t mat__norm_fro_neon(const Mat *a) {
     sum += v * v;
   }
 
-  return MAT_SQRT(sum);
+  // Not MAT_SQRT: sqrtf would narrow the sum to float and overflow
+  return sqrt(sum);
 }
 #endif
 
 MAT_INTERNAL_STATIC mat_elem_t mat__norm_fro_scalar(const Mat *a) {
   size_t len = a->rows * a->cols;
-  return MAT_SQRT(mat__dot_kernel(a->data, a->data, len));
+  double sum = 0;
+  for (size_t i = 0; i < len; i++) {
+    double v = a->data[i];
+    sum += v * v;
+  }
+
+  // Not MAT_SQRT: sqrtf would narrow the sum to float and overflow
+  return sqrt(sum);
 }
 
 MATDEF mat_elem_t mat_norm_fro(const Mat *a) {
