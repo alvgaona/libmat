@@ -5188,7 +5188,9 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_scalar_(
   }
 }
 
-#ifdef MAT_HAS_ARM_NEON
+// shortcut: these kernels need 4 lanes, so double precision uses the scalar
+// SYRK. Add 2-lane versions if SYRK or Cholesky is too slow in double.
+#if defined(MAT_HAS_ARM_NEON) && !defined(MAT_DOUBLE_PRECISION)
 // Column-major SYRK lower triangle - simple version for small problems
 MAT_INTERNAL_STATIC void mat__syrk_lower_unblocked_(
     mat_elem_t *C, size_t ldc, mat_elem_t alpha, const mat_elem_t *A,
@@ -5608,7 +5610,7 @@ MAT_INTERNAL_STATIC void mat__syrk_lower_blocked_(
 MAT_INTERNAL_STATIC void mat__syrk_lower_(
     mat_elem_t *C, size_t ldc, mat_elem_t alpha, const mat_elem_t *A,
     size_t lda, size_t m, size_t k, mat_elem_t beta) {
-#ifdef MAT_HAS_ARM_NEON
+#if defined(MAT_HAS_ARM_NEON) && !defined(MAT_DOUBLE_PRECISION)
   if (m >= MAT_SYRK_BLOCK_THRESHOLD) {
     mat__syrk_lower_blocked_(C, ldc, alpha, A, lda, m, k, beta);
   } else {
