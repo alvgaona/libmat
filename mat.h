@@ -1957,8 +1957,8 @@ MAT_INTERNAL_STATIC void mat__outer_scalar(Mat *out, const Vec *v1,
   const mat_elem_t *a = v1->data;
   const mat_elem_t *b = v2->data;
 
-  for (size_t i = 0; i < m; i++) {
-    for (size_t j = 0; j < n; j++) {
+  for (size_t j = 0; j < n; j++) {
+    for (size_t i = 0; i < m; i++) {
       MAT_SET(out, i, j, a[i] * b[j]);
     }
   }
