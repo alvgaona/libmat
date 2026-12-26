@@ -59,6 +59,11 @@ jobs:
             mingw-w64-clang-x86_64-jq
             mingw-w64-clang-x86_64-openblas
 
+      # OpenBLAS 0.3.34 overruns the stack in its AVX-512 sgemm on Windows, so use its AVX2 code
+      - name: Avoid OpenBLAS AVX-512 (Windows)
+        if: runner.os == 'Windows'
+        run: echo OPENBLAS_CORETYPE=Haswell >> "$GITHUB_ENV"
+
       # The benchmarks need Eigen 5, which Ubuntu doesn't package yet
       - name: Download Eigen
         shell: bash

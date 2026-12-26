@@ -55,6 +55,8 @@ make bench-compare CXXFLAGS="-I. -I$(brew --prefix openblas)/include" \
   COMPARE_LDLIBS="-L$(brew --prefix openblas)/lib -lopenblas"
 ```
 
+On Windows, OpenBLAS 0.3.34 can crash on CPUs with AVX-512. Set `OPENBLAS_CORETYPE=Haswell` to use its AVX2 code instead, which is what the workflow does.
+
 The `bench` workflow runs them on Linux, macOS and Windows and puts a table for each in the run summary. libmat has SIMD kernels for ARM only, so x86 results time its scalar code. The workflow runs on pull requests that change the benchmarks. To run it on any other branch:
 
 ```bash

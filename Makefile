@@ -122,7 +122,7 @@ $(COMPARE_BENCH_DIR)/%: $(COMPARE_BENCH_DIR)/%.cpp $(COMPARE_BENCH_DIR)/openblas
 
 # BENCH_ARGS goes to every benchmark, e.g. BENCH_ARGS="--json --time 1s"
 bench-compare: $(COMPARE_BENCHES)
-	@for b in $(COMPARE_BENCHES); do ./$$b $(BENCH_ARGS) || exit 1; done
+	@for b in $(COMPARE_BENCHES); do ./$$b $(BENCH_ARGS) || { echo "$$b failed with exit code $$?" >&2; exit 1; }; done
 
 bench-compare-%: $(COMPARE_BENCH_DIR)/bench_%
 	./$< $(BENCH_ARGS)
