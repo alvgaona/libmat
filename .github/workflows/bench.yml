@@ -13,6 +13,7 @@ on:
 
 jobs:
   compare:
+    name: compare (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -30,7 +31,7 @@ jobs:
           - os: windows-latest
             shell: msys2 {0}
             cxxflags: -I/clang64/include/openblas
-            ldlibs: -lopenblas
+            ldlibs: -lopenblas -lpthread
     defaults:
       run:
         shell: ${{ matrix.shell || 'bash' }}
