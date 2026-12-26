@@ -1922,7 +1922,11 @@ bool zap_baseline_save(const zap_baseline_t* b, const char* path) {
     char* last_slash = strrchr(dir, '/');
     if (last_slash) {
         *last_slash = '\0';
+#ifdef _WIN32
+        mkdir(dir);  // Ignore error if already exists
+#else
         mkdir(dir, 0755);  // Ignore error if already exists
+#endif
     }
 
     FILE* f = fopen(path, "w");
