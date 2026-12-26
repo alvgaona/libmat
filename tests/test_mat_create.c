@@ -45,6 +45,21 @@ void test_mat_ones(void) {
     TEST_END();
 }
 
+void test_mat_fill_negative(void) {
+    TEST_BEGIN("mat_fill accepts negative values");
+    Mat *m = mat_mat(2, 3);
+    mat_fill(m, -2);
+
+    int all_filled = 1;
+    for (size_t i = 0; i < 6; i++) {
+        if (m->data[i] != -2) all_filled = 0;
+    }
+    CHECK(all_filled);
+
+    mat_free_mat(m);
+    TEST_END();
+}
+
 void test_mat_eye_diagonal(void) {
     TEST_BEGIN("mat_eye diagonal ones");
     Mat *eye = mat_reye(3);
@@ -91,6 +106,7 @@ int main(void) {
     test_mat_mat_zeros();
     test_mat_zeros();
     test_mat_ones();
+    test_mat_fill_negative();
     test_mat_eye_diagonal();
     test_mat_eye_square();
     test_mat_eye_mul_identity();

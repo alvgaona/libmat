@@ -1324,7 +1324,6 @@ MATDEF Mat *mat_ones(size_t rows, size_t cols) {
 
 MATDEF void mat_fill(Mat *out, mat_elem_t value) {
   MAT_ASSERT_MAT(out);
-  MAT_ASSERT(value >= 0);
 
   size_t len = out->rows * out->cols;
   for (size_t i = 0; i < len; i++)
