@@ -25,6 +25,27 @@ jobs:
       - name: Build and run tests
         run: make check CC=${{ matrix.compiler }}
 
+  avx2:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        compiler: [gcc, clang]
+        precision: [float, double]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FLAGS: -mavx2 -mfma ${{ matrix.precision == 'double' && '-DMAT_DOUBLE_PRECISION' || '' }} -Wall -Wextra
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build mat.c
+        run: ${{ matrix.compiler }} -O2 $FLAGS -Werror -c mat.c -o mat.o
+
+      - name: Build and run tests
+        run: make check CC=${{ matrix.compiler }} CFLAGS="$FLAGS -I."
+
   examples:
     runs-on: ubuntu-latest
     strategy:
