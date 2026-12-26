@@ -19,13 +19,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The serial OpenBLAS keeps every library on one thread.
       # The benchmarks need Eigen 5 and Ubuntu 24.04 packages 3.4.
       - name: Install Eigen and OpenBLAS
         run: |
           sudo apt-get update
           sudo apt-get install -y libopenblas-serial-dev liblapacke-dev
           git clone --depth 1 --branch 5.0.1 https://gitlab.com/libeigen/eigen.git deps/eigen
+
+      # openblas_get_parallel returns 0 only for a build without threads
+      - name: Check that OpenBLAS is single-threaded
+        run: |
+          echo 'int openblas_get_parallel(void); int main(void) { return openblas_get_parallel(); }' > serial.c
+          clang serial.c -o serial -lopenblas
+          ./serial
 
       # clang because g++ rejects the designated initializers in mat.h
       - name: Run benchmarks
