@@ -67,14 +67,35 @@ void test_mat_dot_zero(void) {
     TEST_END();
 }
 
+// Whole numbers keep every sum exact, so == is safe
+void test_mat_dot_sizes(void) {
+    TEST_BEGIN("mat_dot sizes 1 to 70");
+    mat_elem_t a_data[72], b_data[72];
+    for (size_t i = 0; i < 72; i++) {
+        a_data[i] = (mat_elem_t)(2 * i + 1);
+        b_data[i] = (mat_elem_t)(i + 1);
+    }
+
+    mat_elem_t expected = 0;
+    for (size_t n = 1; n <= 70; n++) {
+        // Start at 1 so the data is not vector aligned
+        Vec a = {.rows = n, .cols = 1, .data = &a_data[1]};
+        Vec b = {.rows = n, .cols = 1, .data = &b_data[1]};
+        expected += a_data[n] * b_data[n];
+        CHECK(mat_dot(&a, &b) == expected);
+    }
+    TEST_END();
+}
+
 int main(void) {
-    printf("mat_dot:\n");
+    printf("mat_dot (%s):\n", MAT_ARCH);
 
     test_mat_dot_basic();
     test_mat_dot_orthogonal();
     test_mat_dot_self();
     test_mat_dot_commutative();
     test_mat_dot_zero();
+    test_mat_dot_sizes();
 
     TEST_SUMMARY();
 }
