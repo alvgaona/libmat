@@ -287,6 +287,12 @@ typedef float mat_elem_t;
 #define MAT_AVX2_STORE _mm256_storeu_pd
 #define MAT_AVX2_DUP _mm256_set1_pd
 #define MAT_AVX2_FMA(acc, a, b) _mm256_fmadd_pd(a, b, acc)
+#define MAT_AVX2_ADD _mm256_add_pd
+// Adds the two halves, then a dot product with ones sums what is left
+#define MAT_AVX2_ADDV(v)                                                       \
+  _mm_cvtsd_f64(_mm_dp_pd(                                                     \
+      _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd(v, 1)),      \
+      _mm_set1_pd(1), 0x31))
 #else
 // AVX2 single precision (8 floats per 256-bit register)
 #define MAT_AVX2_TYPE __m256
@@ -295,6 +301,12 @@ typedef float mat_elem_t;
 #define MAT_AVX2_STORE _mm256_storeu_ps
 #define MAT_AVX2_DUP _mm256_set1_ps
 #define MAT_AVX2_FMA(acc, a, b) _mm256_fmadd_ps(a, b, acc)
+#define MAT_AVX2_ADD _mm256_add_ps
+// Adds the two halves, then a dot product with ones sums what is left
+#define MAT_AVX2_ADDV(v)                                                       \
+  _mm_cvtss_f32(_mm_dp_ps(                                                     \
+      _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1)),      \
+      _mm_set1_ps(1), 0xF1))
 #endif
 #endif // MAT_HAS_AVX2
 
@@ -928,7 +940,6 @@ static inline void mat_scratch_free_(void *ptr) { MAT_FREE(ptr); }
 #ifdef MAT_HAS_AVX2
 // Kernels without an AVX2 version yet. Remove the line when adding one.
 #define mat__scal_avx2 mat__scal_scalar
-#define mat__dot_avx2 mat__dot_scalar
 #define mat__syr2_col_avx2 mat__syr2_col_scalar
 #define mat__copy_avx2 mat__copy_scalar
 #define mat__swap_avx2 mat__swap_scalar
@@ -1133,6 +1144,50 @@ MAT_INTERNAL_STATIC mat_elem_t mat__dot_neon(const mat_elem_t *a,
   vsum2 = MAT_NEON_ADD(vsum2, vsum3);
   vsum0 = MAT_NEON_ADD(vsum0, vsum2);
   mat_elem_t result = MAT_NEON_ADDV(vsum0);
+
+  for (; i < n; i++) {
+    result += a[i] * b[i];
+  }
+  return result;
+}
+#endif
+
+#ifdef MAT_HAS_AVX2
+MAT_INTERNAL_STATIC mat_elem_t mat__dot_avx2(const mat_elem_t *a,
+                                             const mat_elem_t *b, size_t n) {
+  MAT_AVX2_TYPE vsum0 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE vsum1 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE vsum2 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE vsum3 = MAT_AVX2_DUP(0);
+
+  size_t i = 0;
+  for (; i + MAT_AVX2_WIDTH * 4 <= n; i += MAT_AVX2_WIDTH * 4) {
+    MAT_AVX2_TYPE va0 = MAT_AVX2_LOAD(&a[i]);
+    MAT_AVX2_TYPE va1 = MAT_AVX2_LOAD(&a[i + MAT_AVX2_WIDTH]);
+    MAT_AVX2_TYPE va2 = MAT_AVX2_LOAD(&a[i + MAT_AVX2_WIDTH * 2]);
+    MAT_AVX2_TYPE va3 = MAT_AVX2_LOAD(&a[i + MAT_AVX2_WIDTH * 3]);
+
+    MAT_AVX2_TYPE vb0 = MAT_AVX2_LOAD(&b[i]);
+    MAT_AVX2_TYPE vb1 = MAT_AVX2_LOAD(&b[i + MAT_AVX2_WIDTH]);
+    MAT_AVX2_TYPE vb2 = MAT_AVX2_LOAD(&b[i + MAT_AVX2_WIDTH * 2]);
+    MAT_AVX2_TYPE vb3 = MAT_AVX2_LOAD(&b[i + MAT_AVX2_WIDTH * 3]);
+
+    vsum0 = MAT_AVX2_FMA(vsum0, va0, vb0);
+    vsum1 = MAT_AVX2_FMA(vsum1, va1, vb1);
+    vsum2 = MAT_AVX2_FMA(vsum2, va2, vb2);
+    vsum3 = MAT_AVX2_FMA(vsum3, va3, vb3);
+  }
+
+  for (; i + MAT_AVX2_WIDTH <= n; i += MAT_AVX2_WIDTH) {
+    MAT_AVX2_TYPE va = MAT_AVX2_LOAD(&a[i]);
+    MAT_AVX2_TYPE vb = MAT_AVX2_LOAD(&b[i]);
+    vsum0 = MAT_AVX2_FMA(vsum0, va, vb);
+  }
+
+  vsum0 = MAT_AVX2_ADD(vsum0, vsum1);
+  vsum2 = MAT_AVX2_ADD(vsum2, vsum3);
+  vsum0 = MAT_AVX2_ADD(vsum0, vsum2);
+  mat_elem_t result = MAT_AVX2_ADDV(vsum0);
 
   for (; i < n; i++) {
     result += a[i] * b[i];
