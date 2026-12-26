@@ -8573,7 +8573,19 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_unblocked_(mat_elem_t *W, size_t n,
   if (w) MAT_FREE(w);
 }
 
-// Blocked tridiagonalization using SYR2K for trailing matrix update
+// A[c:n, c] -= V[c:n, 0:m] * W[c, 0:m]' + W[c:n, 0:m] * V[c, 0:m]'
+MAT_INTERNAL_STATIC void mat__tridiag_update_col_(mat_elem_t *A, size_t n,
+                                                  const mat_elem_t *V,
+                                                  const mat_elem_t *W,
+                                                  size_t m, size_t c) {
+  for (size_t i = 0; i < m; i++) {
+    const mat_elem_t *Vi = &V[i * n + c];
+    const mat_elem_t *Wi = &W[i * n + c];
+    mat__syr2_col_kernel(&A[c * n + c], Wi[0], Vi, Vi[0], Wi, n - c);
+  }
+}
+
+// Blocked tridiagonalization with a delayed trailing matrix update
 // Reduces nb columns at a time, accumulates V and W, then does rank-2*nb update
 MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
                                                     mat_elem_t *d, mat_elem_t *e,
@@ -8586,14 +8598,15 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
 
   for (size_t k = 0; k < n - 1; k += nb) {
     size_t kb = (k + nb < n - 1) ? nb : (n - 1 - k);  // actual block size
-    size_t trail_start = k + kb + 1;
-    size_t trail_len = (trail_start < n) ? n - trail_start : 0;
+    size_t trail_start = k + kb;
 
     // Panel factorization: reduce columns k to k+kb-1
     for (size_t j = 0; j < kb; j++) {
       size_t col_idx = k + j;
       size_t len = n - col_idx - 1;
       mat_elem_t *col = &A[col_idx * n + (col_idx + 1)];
+
+      mat__tridiag_update_col_(A, n, V, W_mat, j, col_idx);
 
       memcpy(v, col, len * sizeof(mat_elem_t));
 
@@ -8639,6 +8652,15 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
         mat__axpy_kernel(p, v[jj], col_jj, len);
       }
 
+      // A does not have this panel's earlier updates yet, so correct p for them:
+      // p -= V * (W' * v) + W * (V' * v)
+      for (size_t i = 0; i < j; i++) {
+        const mat_elem_t *Vi = &V[i * n + col_idx + 1];
+        const mat_elem_t *Wi = &W_mat[i * n + col_idx + 1];
+        mat__syr2_col_kernel(p, mat__dot_kernel(Wi, v, len), Vi,
+                             mat__dot_kernel(Vi, v, len), Wi, len);
+      }
+
       mat_elem_t vtp = mat__dot_kernel(v, p, len);
       mat_elem_t alpha = (tau * tau / 2) * vtp;
 
@@ -8649,54 +8671,24 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
       memset(&W_mat[j * n], 0, (col_idx + 1) * sizeof(mat_elem_t));
       memcpy(&W_mat[j * n + col_idx + 1], p, len * sizeof(mat_elem_t));
 
-      // Update only the remaining panel columns (within-panel update)
-      for (size_t jj = j + 1; jj < kb; jj++) {
-        size_t cjj = k + jj;
-        if (cjj >= n - 1) break;
-        mat_elem_t *col_jj = &A[cjj * n + (col_idx + 1)];
-        size_t upd_len = n - col_idx - 1;
-        if (cjj >= col_idx + 1) {
-          size_t off = cjj - col_idx - 1;
-          mat__syr2_col_kernel(&col_jj[0], v[off], &p[0], p[off], &v[0], upd_len);
-        }
-      }
-
       d[col_idx] = A[col_idx * n + col_idx];
     }
 
-    // Trailing matrix update: A[trail:n, trail:n] -= V*W' + W*V' using SYR2K
-    if (trail_len > 1) {
-      Mat C_sub = {.rows = trail_len, .cols = trail_len,
-                   .data = &A[trail_start * n + trail_start]};
+    // Trailing matrix update: A[trail:n, trail:n] -= V*W' + W*V'
+    // Not mat_syr2k: Mat has no stride, so it cannot describe a submatrix of A
+    for (size_t c = trail_start; c < n; c++) {
+      mat__tridiag_update_col_(A, n, V, W_mat, kb, c);
+    }
 
-      // V and W_mat are stored with stride n, need contiguous copies for SYR2K
-      mat_elem_t *V_trail = (mat_elem_t *)MAT_MALLOC(trail_len * kb * sizeof(mat_elem_t));
-      mat_elem_t *W_trail = (mat_elem_t *)MAT_MALLOC(trail_len * kb * sizeof(mat_elem_t));
-
-      for (size_t j = 0; j < kb; j++) {
-        memcpy(&V_trail[j * trail_len], &V[j * n + trail_start],
-               trail_len * sizeof(mat_elem_t));
-        memcpy(&W_trail[j * trail_len], &W_mat[j * n + trail_start],
-               trail_len * sizeof(mat_elem_t));
+    // Copy lower to upper for symmetry
+    for (size_t c = trail_start; c < n; c++) {
+      for (size_t i = c + 1; i < n; i++) {
+        A[i * n + c] = A[c * n + i];
       }
-
-      Mat V_t = {.rows = trail_len, .cols = kb, .data = V_trail};
-      Mat W_t = {.rows = trail_len, .cols = kb, .data = W_trail};
-
-      mat_syr2k(&C_sub, &V_t, &W_t, -1.0, 1.0, 'L');
-
-      // Copy lower to upper for symmetry
-      for (size_t i = 0; i < trail_len; i++) {
-        for (size_t jj = i + 1; jj < trail_len; jj++) {
-          A[(trail_start + jj) * n + trail_start + i] =
-              A[(trail_start + i) * n + trail_start + jj];
-        }
-      }
-
-      MAT_FREE(W_trail);
-      MAT_FREE(V_trail);
     }
   }
+
+  d[n - 1] = A[(n - 1) * n + (n - 1)];
 
   MAT_FREE(tau_arr);
   MAT_FREE(W_mat);

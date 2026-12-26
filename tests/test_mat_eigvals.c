@@ -398,6 +398,44 @@ void test_eigvals_sym_50x50_trace(void) {
     TEST_END();
 }
 
+void test_eigvals_sym_blocked(void) {
+    TEST_BEGIN("mat_eigvals_sym blocked matches mat_eigen_sym");
+    // mat_eigen_sym never uses the blocked reduction. Sizes cover a last block
+    // that is full, one column wide, and in between.
+    size_t sizes[] = {128, 129, 130, 200};
+    srand(135);
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        size_t n = sizes[s];
+        Mat *A = mat_mat(n, n);
+        for (size_t i = 0; i < n; i++) {
+            for (size_t j = i; j < n; j++) {
+                mat_elem_t v = (mat_elem_t)(rand() % 201 - 100) / 10.0f;
+                mat_set_at(A, i, j, v);
+                mat_set_at(A, j, i, v);
+            }
+        }
+
+        Vec *eig = mat_vec(n);
+        Vec *expected = mat_vec(n);
+        Mat *V = mat_mat(n, n);
+        mat_eigvals_sym(eig, A);
+        mat_eigen_sym(V, expected, A);
+        sort_desc(eig->data, n);
+        sort_desc(expected->data, n);
+
+        // CHECK, not CHECK_FLOAT_EQ_TOL, so that NaN fails
+        for (size_t i = 0; i < n; i++) {
+            CHECK(MAT_FABS(eig->data[i] - expected->data[i]) < 2e-2f);
+        }
+
+        mat_free_mat(A);
+        mat_free_mat(V);
+        mat_free_mat(eig);
+        mat_free_mat(expected);
+    }
+    TEST_END();
+}
+
 /* ========================================================================== */
 /* mat_eigen_sym tests                                                        */
 /* ========================================================================== */
@@ -905,6 +943,7 @@ int main(void) {
     test_eigvals_sym_trace_10x10();
     test_eigvals_sym_compare_with_general();
     test_eigvals_sym_50x50_trace();
+    test_eigvals_sym_blocked();
 
     printf("\nmat_eigen_sym:\n");
 
