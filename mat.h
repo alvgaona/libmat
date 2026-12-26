@@ -4770,8 +4770,8 @@ MAT_INTERNAL_STATIC void mat__solve_tril_neon(Vec *x, const Mat *L,
     // x[j+1:n] -= x[j] * L[j+1:n, j] using axpy with Vec wrappers
     size_t rem = n - j - 1;
     if (rem > 0) {
-      Vec x_view = {.data = &x->data[j + 1], .rows = rem, .cols = 1};
-      Vec col_view = {.data = (mat_elem_t *)&Lj[j + 1], .rows = rem, .cols = 1};
+      Vec x_view = {.rows = rem, .cols = 1, .data = &x->data[j + 1]};
+      Vec col_view = {.rows = rem, .cols = 1, .data = (mat_elem_t *)&Lj[j + 1]};
       mat_axpy(&x_view, -x->data[j], &col_view);
     }
   }
@@ -4823,8 +4823,8 @@ MAT_INTERNAL_STATIC void mat__solve_tril_unit_neon(Vec *x, const Mat *L,
     // x[j+1:n] -= x[j] * L[j+1:n, j] using axpy with Vec wrappers
     size_t rem = n - j - 1;
     if (rem > 0) {
-      Vec x_view = {.data = &x->data[j + 1], .rows = rem, .cols = 1};
-      Vec col_view = {.data = (mat_elem_t *)&Lj[j + 1], .rows = rem, .cols = 1};
+      Vec x_view = {.rows = rem, .cols = 1, .data = &x->data[j + 1]};
+      Vec col_view = {.rows = rem, .cols = 1, .data = (mat_elem_t *)&Lj[j + 1]};
       mat_axpy(&x_view, -x->data[j], &col_view);
     }
   }
@@ -4866,8 +4866,8 @@ MAT_INTERNAL_STATIC void mat__solve_triu_neon(Vec *x, const Mat *U,
 
     // x[0:j] -= x[j] * U[0:j, j] using axpy with Vec wrappers
     if (j > 0) {
-      Vec x_view = {.data = x->data, .rows = j, .cols = 1};
-      Vec col_view = {.data = (mat_elem_t *)Uj, .rows = j, .cols = 1};
+      Vec x_view = {.rows = j, .cols = 1, .data = x->data};
+      Vec col_view = {.rows = j, .cols = 1, .data = (mat_elem_t *)Uj};
       mat_axpy(&x_view, -x->data[j], &col_view);
     }
   }
@@ -7573,7 +7573,7 @@ MAT_INTERNAL_STATIC void mat__hessenberg_(Mat *A, mat_elem_t *Q, size_t ldq) {
     // Copy subcolumn to v (contiguous in column-major)
     memcpy(v_data, col_k, len * sizeof(mat_elem_t));
 
-    Vec v_sub = {.data = v_data, .rows = len, .cols = 1};
+    Vec v_sub = {.rows = len, .cols = 1, .data = v_data};
 
     // Compute Householder reflection
     mat_elem_t tau;
@@ -8690,8 +8690,8 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
 
     // Trailing matrix update: A[trail:n, trail:n] -= V*W' + W*V' using SYR2K
     if (trail_len > 1) {
-      Mat C_sub = {.data = &A[trail_start * n + trail_start],
-                   .rows = trail_len, .cols = trail_len};
+      Mat C_sub = {.rows = trail_len, .cols = trail_len,
+                   .data = &A[trail_start * n + trail_start]};
 
       // V and W_mat are stored with stride n, need contiguous copies for SYR2K
       mat_elem_t *V_trail = (mat_elem_t *)MAT_MALLOC(trail_len * kb * sizeof(mat_elem_t));
@@ -8704,8 +8704,8 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
                trail_len * sizeof(mat_elem_t));
       }
 
-      Mat V_t = {.data = V_trail, .rows = trail_len, .cols = kb};
-      Mat W_t = {.data = W_trail, .rows = trail_len, .cols = kb};
+      Mat V_t = {.rows = trail_len, .cols = kb, .data = V_trail};
+      Mat W_t = {.rows = trail_len, .cols = kb, .data = W_trail};
 
       mat_syr2k(&C_sub, &V_t, &W_t, -1.0, 1.0, 'L');
 
