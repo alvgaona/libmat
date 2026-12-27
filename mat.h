@@ -965,10 +965,6 @@ static inline void mat_scratch_free_(void *ptr) { MAT_FREE(ptr); }
 #define mat__norm_fro_avx2 mat__norm_fro_scalar
 #define mat__norm_fro_fast_avx2 mat__norm_fro_fast_scalar
 #define mat__nnz_avx2 mat__nnz_scalar
-#define mat__solve_tril_avx2 mat__solve_tril_scalar
-#define mat__solve_tril_unit_avx2 mat__solve_tril_unit_scalar
-#define mat__solve_triu_avx2 mat__solve_triu_scalar
-#define mat__solve_trilt_avx2 mat__solve_trilt_scalar
 #define mat__syrk_avx2 mat__syrk_scalar
 #define mat__syrk_t_avx2 mat__syrk_t_scalar
 #define mat__syr2k_avx2 mat__syr2k_scalar
@@ -4882,49 +4878,10 @@ MATDEF int mat_lu(const Mat *A, Mat *L, Mat *U, Perm *p, Perm *q) {
 
 /* Triangular Solvers */
 
+// All of these walk down the columns of the matrix, which are contiguous.
+// memmove because x and b may be the same vector
+
 // --- mat_solve_tril: Solve Lx = b, L lower triangular (non-unit diagonal) ---
-
-MAT_INTERNAL_STATIC void mat__solve_tril_scalar(Vec *x, const Mat *L,
-                                                 const Vec *b) {
-  size_t n = L->rows;
-  mat_elem_t *x_data = x->data;
-  const mat_elem_t *b_data = b->data;
-
-  // Forward substitution: x[i] = (b[i] - sum(L[i,j]*x[j], j<i)) / L[i,i]
-  for (size_t i = 0; i < n; i++) {
-    mat_elem_t dot = 0;
-    for (size_t j = 0; j < i; j++) {
-      dot += MAT_AT(L, i, j) * x_data[j];
-    }
-    x_data[i] = (b_data[i] - dot) / MAT_AT(L, i, i);
-  }
-}
-
-#ifdef MAT_HAS_ARM_NEON
-MAT_INTERNAL_STATIC void mat__solve_tril_neon(Vec *x, const Mat *L,
-                                               const Vec *b) {
-  // Column-major: columns are contiguous, use column-oriented forward substitution
-  // x[j] = x[j] / L[j,j], then update x[j+1:n] -= x[j] * L[j+1:n, j]
-  size_t n = L->rows;
-  const mat_elem_t *L_data = L->data;
-
-  // Copy b to x (we'll modify x in place)
-  memcpy(x->data, b->data, n * sizeof(mat_elem_t));
-
-  for (size_t j = 0; j < n; j++) {
-    const mat_elem_t *Lj = &L_data[j * n];  // Column j is contiguous
-    x->data[j] /= Lj[j];
-
-    // x[j+1:n] -= x[j] * L[j+1:n, j] using axpy with Vec wrappers
-    size_t rem = n - j - 1;
-    if (rem > 0) {
-      Vec x_view = {.rows = rem, .cols = 1, .data = &x->data[j + 1]};
-      Vec col_view = {.rows = rem, .cols = 1, .data = (mat_elem_t *)&Lj[j + 1]};
-      mat_axpy(&x_view, -x->data[j], &col_view);
-    }
-  }
-}
-#endif
 
 MATDEF void mat_solve_tril(Vec *x, const Mat *L, const Vec *b) {
   MAT_ASSERT_MAT(L);
@@ -4933,51 +4890,20 @@ MATDEF void mat_solve_tril(Vec *x, const Mat *L, const Vec *b) {
   MAT_ASSERT_SQUARE(L);
   MAT_ASSERT(b->rows == L->rows);
   MAT_ASSERT(x->rows == L->rows);
-  MAT_DISPATCH(solve_tril)(x, L, b);
+
+  size_t n = L->rows;
+  mat_elem_t *x_data = x->data;
+  memmove(x_data, b->data, n * sizeof(mat_elem_t));
+
+  for (size_t j = 0; j < n; j++) {
+    const mat_elem_t *Lj = &L->data[j * n];
+    x_data[j] /= Lj[j];
+    // x[j+1:] -= x[j] * L[j+1:, j]
+    mat__axpy_kernel(&x_data[j + 1], -x_data[j], &Lj[j + 1], n - j - 1);
+  }
 }
 
 // --- mat_solve_tril_unit: Solve Lx = b, L unit lower triangular (1s on diag) -
-
-MAT_INTERNAL_STATIC void mat__solve_tril_unit_scalar(Vec *x, const Mat *L,
-                                                      const Vec *b) {
-  size_t n = L->rows;
-  mat_elem_t *x_data = x->data;
-  const mat_elem_t *b_data = b->data;
-
-  // Forward substitution with unit diagonal: x[i] = b[i] - sum(L[i,j]*x[j], j<i)
-  for (size_t i = 0; i < n; i++) {
-    mat_elem_t dot = 0;
-    for (size_t j = 0; j < i; j++) {
-      dot += MAT_AT(L, i, j) * x_data[j];
-    }
-    x_data[i] = b_data[i] - dot;
-  }
-}
-
-#ifdef MAT_HAS_ARM_NEON
-MAT_INTERNAL_STATIC void mat__solve_tril_unit_neon(Vec *x, const Mat *L,
-                                                    const Vec *b) {
-  // Column-major: columns are contiguous, use column-oriented forward substitution
-  // Unit diagonal: no division needed, just x[j+1:n] -= x[j] * L[j+1:n, j]
-  size_t n = L->rows;
-  const mat_elem_t *L_data = L->data;
-
-  // Copy b to x (we'll modify x in place)
-  memcpy(x->data, b->data, n * sizeof(mat_elem_t));
-
-  for (size_t j = 0; j < n; j++) {
-    const mat_elem_t *Lj = &L_data[j * n];  // Column j is contiguous
-
-    // x[j+1:n] -= x[j] * L[j+1:n, j] using axpy with Vec wrappers
-    size_t rem = n - j - 1;
-    if (rem > 0) {
-      Vec x_view = {.rows = rem, .cols = 1, .data = &x->data[j + 1]};
-      Vec col_view = {.rows = rem, .cols = 1, .data = (mat_elem_t *)&Lj[j + 1]};
-      mat_axpy(&x_view, -x->data[j], &col_view);
-    }
-  }
-}
-#endif
 
 MATDEF void mat_solve_tril_unit(Vec *x, const Mat *L, const Vec *b) {
   MAT_ASSERT_MAT(L);
@@ -4986,57 +4912,19 @@ MATDEF void mat_solve_tril_unit(Vec *x, const Mat *L, const Vec *b) {
   MAT_ASSERT_SQUARE(L);
   MAT_ASSERT(b->rows == L->rows);
   MAT_ASSERT(x->rows == L->rows);
-  MAT_DISPATCH(solve_tril_unit)(x, L, b);
+
+  size_t n = L->rows;
+  mat_elem_t *x_data = x->data;
+  memmove(x_data, b->data, n * sizeof(mat_elem_t));
+
+  for (size_t j = 0; j < n; j++) {
+    const mat_elem_t *Lj = &L->data[j * n];
+    // x[j+1:] -= x[j] * L[j+1:, j]
+    mat__axpy_kernel(&x_data[j + 1], -x_data[j], &Lj[j + 1], n - j - 1);
+  }
 }
 
 // --- mat_solve_triu: Solve Ux = b, U upper triangular ---
-// Row-oriented backward substitution with NEON optimization.
-// For row-major U, accessing U[i, i+1:n] is contiguous.
-
-#ifdef MAT_HAS_ARM_NEON
-// Forward declaration for fallback
-MAT_INTERNAL_STATIC void mat__solve_triu_scalar(Vec *x, const Mat *U,
-                                                 const Vec *b);
-
-MAT_INTERNAL_STATIC void mat__solve_triu_neon(Vec *x, const Mat *U,
-                                               const Vec *b) {
-  // Column-major: columns are contiguous, use column-oriented backward substitution
-  // x[j] = b[j] / U[j,j], then update x[0:j] -= x[j] * U[0:j, j]
-  size_t n = U->rows;
-  const mat_elem_t *U_data = U->data;
-
-  // Copy b to x (we'll modify x in place)
-  memcpy(x->data, b->data, n * sizeof(mat_elem_t));
-
-  for (size_t j = n; j-- > 0;) {
-    const mat_elem_t *Uj = &U_data[j * n];  // Column j is contiguous
-    x->data[j] /= Uj[j];
-
-    // x[0:j] -= x[j] * U[0:j, j] using axpy with Vec wrappers
-    if (j > 0) {
-      Vec x_view = {.rows = j, .cols = 1, .data = x->data};
-      Vec col_view = {.rows = j, .cols = 1, .data = (mat_elem_t *)Uj};
-      mat_axpy(&x_view, -x->data[j], &col_view);
-    }
-  }
-}
-#endif // MAT_HAS_ARM_NEON
-
-MAT_INTERNAL_STATIC void mat__solve_triu_scalar(Vec *x, const Mat *U,
-                                                 const Vec *b) {
-  size_t n = U->rows;
-  mat_elem_t *x_data = x->data;
-  const mat_elem_t *b_data = b->data;
-
-  // Back substitution: x[i] = (b[i] - sum(U[i,j]*x[j], j>i)) / U[i,i]
-  for (size_t i = n; i-- > 0;) {
-    mat_elem_t sum = b_data[i];
-    for (size_t j = i + 1; j < n; j++) {
-      sum -= MAT_AT(U, i, j) * x_data[j];
-    }
-    x_data[i] = sum / MAT_AT(U, i, i);
-  }
-}
 
 MATDEF void mat_solve_triu(Vec *x, const Mat *U, const Vec *b) {
   MAT_ASSERT_MAT(U);
@@ -5045,52 +4933,20 @@ MATDEF void mat_solve_triu(Vec *x, const Mat *U, const Vec *b) {
   MAT_ASSERT_SQUARE(U);
   MAT_ASSERT(b->rows == U->rows);
   MAT_ASSERT(x->rows == U->rows);
-  MAT_DISPATCH(solve_triu)(x, U, b);
+
+  size_t n = U->rows;
+  mat_elem_t *x_data = x->data;
+  memmove(x_data, b->data, n * sizeof(mat_elem_t));
+
+  for (size_t j = n; j-- > 0;) {
+    const mat_elem_t *Uj = &U->data[j * n];
+    x_data[j] /= Uj[j];
+    // x[:j] -= x[j] * U[:j, j]
+    mat__axpy_kernel(x_data, -x_data[j], Uj, j);
+  }
 }
 
 // --- mat_solve_trilt: Solve L^T x = b, L lower triangular ---
-// Uses column-oriented algorithm for contiguous memory access.
-
-#ifdef MAT_HAS_ARM_NEON
-// Forward declaration for fallback
-MAT_INTERNAL_STATIC void mat__solve_trilt_scalar(Vec *x, const Mat *L,
-                                                  const Vec *b);
-
-MAT_INTERNAL_STATIC void mat__solve_trilt_neon(Vec *x, const Mat *L,
-                                                const Vec *b) {
-  // Solve L^T * x = b using dot product approach
-  // L^T[j,k] = L[k,j], so we need dot(L[j+1:n, j], x[j+1:n]) which is contiguous
-  size_t n = L->rows;
-  mat_elem_t *x_data = x->data;
-  const mat_elem_t *b_data = b->data;
-  const mat_elem_t *L_data = L->data;
-
-  for (size_t j = n; j-- > 0;) {
-    const mat_elem_t *Lj = &L_data[j * n];
-    mat_elem_t dot = mat__dot_kernel(&Lj[j + 1], &x_data[j + 1], n - j - 1);
-    x_data[j] = (b_data[j] - dot) / Lj[j];
-  }
-}
-#endif // MAT_HAS_ARM_NEON
-
-MAT_INTERNAL_STATIC void mat__solve_trilt_scalar(Vec *x, const Mat *L,
-                                                  const Vec *b) {
-  // Solve L^T * x = b using dot product approach
-  // L^T[j,k] = L[k,j], so we need dot(L[j+1:n, j], x[j+1:n]) which is contiguous
-  size_t n = L->rows;
-  mat_elem_t *x_data = x->data;
-  const mat_elem_t *b_data = b->data;
-  const mat_elem_t *L_data = L->data;
-
-  for (size_t j = n; j-- > 0;) {
-    const mat_elem_t *Lj = &L_data[j * n];  // Column j is contiguous
-    mat_elem_t dot = 0;
-    for (size_t k = j + 1; k < n; k++) {
-      dot += Lj[k] * x_data[k];
-    }
-    x_data[j] = (b_data[j] - dot) / Lj[j];
-  }
-}
 
 MATDEF void mat_solve_trilt(Vec *x, const Mat *L, const Vec *b) {
   MAT_ASSERT_MAT(L);
@@ -5100,9 +4956,15 @@ MATDEF void mat_solve_trilt(Vec *x, const Mat *L, const Vec *b) {
   MAT_ASSERT(b->rows == L->rows);
   MAT_ASSERT(x->rows == L->rows);
 
-  // L^T solve uses dot product approach: contiguous access to L columns
-  // (AXPY approach would need strided access to L rows, which is slower)
-  MAT_DISPATCH(solve_trilt)(x, L, b);
+  size_t n = L->rows;
+  mat_elem_t *x_data = x->data;
+
+  for (size_t j = n; j-- > 0;) {
+    // Row j of L^T is column j of L
+    const mat_elem_t *Lj = &L->data[j * n];
+    mat_elem_t dot = mat__dot_kernel(&Lj[j + 1], &x_data[j + 1], n - j - 1);
+    x_data[j] = (b->data[j] - dot) / Lj[j];
+  }
 }
 
 /* Linear Solvers */

@@ -122,49 +122,52 @@ static void test_solve_tril_3x3(void) {
   TEST_END();
 }
 
-static void test_solve_trilt_random(size_t n, const char *name, mat_elem_t tol) {
+// Solves with all four functions, into a new vector and in place. The matrix is
+// full, so reading the wrong triangle gives a wrong result
+static void test_solve_random(size_t n, const char *name, mat_elem_t tol) {
   TEST_BEGIN(name);
 
-  // Create well-conditioned lower triangular (diagonally dominant)
-  Mat *L = mat_mat(n, n);
+  void (*solve[])(Vec *, const Mat *, const Vec *) = {
+    mat_solve_tril, mat_solve_tril_unit, mat_solve_triu, mat_solve_trilt
+  };
+
+  // Small off-diagonal values keep it well-conditioned
+  Mat *A = mat_mat(n, n);
+  for (size_t i = 0; i < n * n; i++) {
+    A->data[i] = ((mat_elem_t)(rand() % 100) / 50 - 1) / n;
+  }
   for (size_t i = 0; i < n; i++) {
-    mat_elem_t row_sum = 0;
-    for (size_t j = 0; j < i; j++) {
-      mat_elem_t val = (mat_elem_t)(rand() % 100) / 100.0f - 0.5f;
-      mat_set_at(L, i, j, val);
-      row_sum += (val > 0 ? val : -val);
-    }
-    mat_set_at(L, i, i, row_sum + 1.0f); // Diagonal dominant
+    mat_set_at(A, i, i, 2);
   }
 
-  // Random b
   Vec *b = mat_vec(n);
-  for (size_t i = 0; i < n; i++) {
-    b->data[i] = (mat_elem_t)(rand() % 100) / 10.0f;
-  }
-
   Vec *x = mat_vec(n);
-  mat_solve_trilt(x, L, b);
-
-  // Verify: L^T * x should equal b
-  // L^T[i,j] = L[j,i]
-  Vec *Lt_x = mat_vec(n);
+  Vec *y = mat_vec(n);
   for (size_t i = 0; i < n; i++) {
-    mat_elem_t sum = 0;
-    for (size_t j = i; j < n; j++) {
-      sum += mat_at(L, j, i) * x->data[j];
+    b->data[i] = (mat_elem_t)(rand() % 100) / 10;
+  }
+
+  for (size_t k = 0; k < 4; k++) {
+    solve[k](x, A, b);
+    mat_deep_copy(y, b);
+    solve[k](y, A, y);
+
+    for (size_t i = 0; i < n; i++) {
+      mat_elem_t sum = (k == 1 ? 1 : 2) * x->data[i];
+      for (size_t j = 0; j < n; j++) {
+        if (k < 2 ? j < i : j > i) {
+          sum += (k == 3 ? mat_at(A, j, i) : mat_at(A, i, j)) * x->data[j];
+        }
+      }
+      CHECK_FLOAT_EQ_TOL(sum, b->data[i], tol);
+      CHECK_FLOAT_EQ_TOL(y->data[i], x->data[i], tol);
     }
-    Lt_x->data[i] = sum;
   }
 
-  for (size_t i = 0; i < n; i++) {
-    CHECK_FLOAT_EQ_TOL(Lt_x->data[i], b->data[i], tol);
-  }
-
-  mat_free_mat(L);
+  mat_free_mat(A);
   mat_free_mat(b);
   mat_free_mat(x);
-  mat_free_mat(Lt_x);
+  mat_free_mat(y);
 
   TEST_END();
 }
@@ -177,9 +180,10 @@ int main(void) {
   test_solve_triu_2x2();
   test_solve_trilt_2x2();
   test_solve_tril_3x3();
-  test_solve_trilt_random(10, "solve_trilt_random_10x10", 1e-4f);
-  test_solve_trilt_random(50, "solve_trilt_random_50x50", 1e-3f);
-  test_solve_trilt_random(100, "solve_trilt_random_100x100", 1e-2f);
+  test_solve_random(1, "solve_random_1x1", 1e-4f);
+  test_solve_random(10, "solve_random_10x10", 1e-4f);
+  test_solve_random(50, "solve_random_50x50", 1e-4f);
+  test_solve_random(100, "solve_random_100x100", 1e-4f);
 
   TEST_SUMMARY();
 }
