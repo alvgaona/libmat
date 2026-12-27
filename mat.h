@@ -3135,8 +3135,9 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
   size_t N = B->cols;
 
 #ifdef MAT_HAS_SCALAR_TILES
-  // Below this, setting up the tiles costs more than they save
-  if (M >= 4 && K >= 6 && N >= 2) {
+  // Below this, setting up the tiles can cost more than they save. Measured on
+  // an ESP32
+  if (M >= 4 && K >= 5 && N >= 2) {
     mat__gemm_strided_(C->data, M, alpha, A->data, M, MAT_NO_TRANS, B->data, K,
                        MAT_NO_TRANS, M, K, N, beta);
     return;
