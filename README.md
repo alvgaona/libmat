@@ -64,3 +64,11 @@ The `bench` workflow runs them on Linux, macOS and Windows and puts a table for 
 ```bash
 gh workflow run bench --ref my-branch
 ```
+
+## Contributing
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), with `bench` as an extra type. [pnpm](https://pnpm.io) installs a git hook that checks them:
+
+```bash
+pnpm install
+```
