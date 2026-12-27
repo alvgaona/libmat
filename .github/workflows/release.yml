@@ -1,17 +1,39 @@
 name: release
-run-name: release ${{ github.ref_name }}
+run-name: "release ${{ github.ref_name }}"
 
 on:
   push:
     tags:
       - "v*"
+      - "!v*rc*"
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: read
+  contents: read
 
 jobs:
+  validate:
+    name: validate-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: rewire-run/actions/validate-tag@v1
+      - uses: actions/checkout@v7
+
+      - name: Check tag matches mat.h and recipe.yaml
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          IFS=. read -r major minor patch <<< "$version"
+          check() {
+            grep -qxF "$2" "$1" || { echo "::error::Tag $GITHUB_REF_NAME needs '$2' in $1"; exit 1; }
+          }
+          check mat.h "#define MAT_VERSION_MAJOR $major"
+          check mat.h "#define MAT_VERSION_MINOR $minor"
+          check mat.h "#define MAT_VERSION_PATCH $patch"
+          check mat.h "#define MAT_VERSION \"$version\""
+          check recipe.yaml "  version: \"$version\""
+
   test:
+    needs: validate
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -27,31 +49,16 @@ jobs:
         run: make check CC=${{ matrix.compiler }}
 
   release:
-    name: GitHub Release
+    name: github-release
     needs: [test]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: rewire-run/actions/github-release@v1
         with:
-          fetch-depth: 0
-      - name: Verify version matches tag
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          HDR="$(grep '#define MAT_VERSION ' mat.h | head -1 | tr -d '"' | awk '{print $3}')"
-          if [ "$TAG" != "$HDR" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match MAT_VERSION \"$HDR\" in mat.h"
-            exit 1
-          fi
-      - uses: orhun/git-cliff-action@v4
-        id: changelog
-        with:
-          args: --latest
-      - name: Generate release notes
-        run: echo "${{ steps.changelog.outputs.content }}" | tail -n +2 > RELEASE_NOTES.md
-      - uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ github.ref_name }}
-          body_path: RELEASE_NOTES.md
+          download-artifacts: "false"
           files: mat.h
 
   build-package:
