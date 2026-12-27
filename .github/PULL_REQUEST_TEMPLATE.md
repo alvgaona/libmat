@@ -25,8 +25,8 @@ Give the largest error on main and in this PR, and say which matrices you used.
 Remove if no numeric code changes.
 Compare with main, Eigen and OpenBLAS at small and large sizes, and mention anything that gets slower.
 Give the precision, CPU, compiler, flags and number of threads.
-The bench workflow doesn't start by itself for changes to mat.h. Run it on main and on your branch with
-`gh workflow run bench --ref my-branch`.
+The bench workflow starts by itself on pull requests that change mat.h. Run it on main too with
+`gh workflow run bench --ref main`.
 -->
 
 | Function | n | main | this PR | Eigen | OpenBLAS |
