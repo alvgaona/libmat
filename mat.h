@@ -3134,9 +3134,14 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
   size_t N = B->cols;
 
 #ifdef MAT_HAS_SCALAR_TILES
-  mat__gemm_strided_(C->data, M, alpha, A->data, M, MAT_NO_TRANS, B->data, K,
-                     MAT_NO_TRANS, M, K, N, beta);
-#else
+  // Below this, setting up the tiles costs more than they save
+  if (M >= 4 && K >= 6 && N >= 2) {
+    mat__gemm_strided_(C->data, M, alpha, A->data, M, MAT_NO_TRANS, B->data, K,
+                       MAT_NO_TRANS, M, K, N, beta);
+    return;
+  }
+#endif
+
   // Scale C by beta first
   mat__scal_kernel(C->data, beta, M * N);
 
@@ -3150,7 +3155,6 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
                        &A->data[k * M], M);
     }
   }
-#endif
 }
 
 #ifdef MAT_HAS_AVX2
