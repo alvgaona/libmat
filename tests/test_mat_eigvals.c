@@ -232,6 +232,30 @@ void test_eigvals_10x10_trace(void) {
     TEST_END();
 }
 
+void test_eigvals_rank_one(void) {
+    TEST_BEGIN("rank-one matrix with tiny Householder vectors");
+    // The projector onto the all-ones vector has one eigenvalue 1 and the rest 0.
+    size_t sizes[] = {9, 16, 25, 32};
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        size_t n = sizes[s];
+        Mat *A = mat_mat(n, n);
+        mat_fill(A, (mat_elem_t)1 / n);
+        Mat *V = mat_mat(n, n);
+        Vec *w = mat_vec(n);
+        for (int vectors = 0; vectors <= 1; vectors++) {
+            if (vectors) mat_eigen(V, w, A);
+            else mat_eigvals(w, A);
+            sort_desc(w->data, n);
+            CHECK_FLOAT_EQ_TOL(w->data[0], 1, 1e-5f);
+            for (size_t i = 1; i < n; i++) CHECK_FLOAT_EQ_TOL(w->data[i], 0, 1e-5f);
+        }
+        mat_free_mat(A);
+        mat_free_mat(V);
+        mat_free_mat(w);
+    }
+    TEST_END();
+}
+
 void test_eigvals_non_symmetric(void) {
     TEST_BEGIN("mat_eigvals 3x3 non-symmetric trace check");
     // For any matrix, sum of eigenvalues = trace
@@ -1233,6 +1257,7 @@ int main(void) {
     test_eigvals_4x4_diagonal();
     test_eigvals_5x5_trace();
     test_eigvals_10x10_trace();
+    test_eigvals_rank_one();
     test_eigvals_non_symmetric();
 
     printf("\nmat_eigvals_sym:\n");

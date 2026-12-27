@@ -188,6 +188,35 @@ static void test_solve_small_scale(void) {
     TEST_END();
 }
 
+static void test_solve_subnormal(void) {
+    TEST_BEGIN("solve_subnormal");
+
+    // Well-conditioned, but 1 / pivot overflows
+#ifdef MAT_DOUBLE_PRECISION
+    mat_elem_t scale = 1e-310;
+#else
+    mat_elem_t scale = 1e-40f;
+#endif
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1 * scale, 2 * scale,
+        3 * scale, 4 * scale
+    });
+    Vec *b = mat_vec_from(2, (mat_elem_t[]){5 * scale, 11 * scale});
+    Vec *x = mat_vec(2);
+
+    mat_solve(x, A, b);
+
+    // A float has only about 5 digits left at this scale
+    CHECK_FLOAT_EQ_TOL(x->data[0], 1.0f, 1e-3f);
+    CHECK_FLOAT_EQ_TOL(x->data[1], 2.0f, 1e-3f);
+
+    mat_free_mat(A);
+    mat_free_mat(b);
+    mat_free_mat(x);
+
+    TEST_END();
+}
+
 int main(void) {
     srand(42);
 
@@ -197,6 +226,7 @@ int main(void) {
     test_solve_3x3();
     test_solve_small_scale();
     test_solve_in_place();
+    test_solve_subnormal();
     test_solve_verify_residual(10, 0, "solve_random_10x10", 1e-4f);
     test_solve_verify_residual(50, 0, "solve_random_50x50", 1e-3f);
     test_solve_verify_residual(100, 0, "solve_random_100x100", 1e-2f);
