@@ -6344,57 +6344,66 @@ MATDEF void mat_inv(Mat *out, const Mat *A) {
   size_t n = A->rows;
   MAT_ASSERT(out->rows == n && out->cols == n);
 
-  // Compute in-place PLU decomposition: PA = LU (L and U packed in M)
-  Mat *M = mat_rdeep_copy(A);
+  enum { NB = MAT_PLU_BLOCK_SIZE };
+
+  // P * A = L * U, with L and U packed in out
+  if (out->data != A->data)
+    mat_deep_copy(out, A);
   Perm *p = mat_perm(n);
   mat_perm_identity(p);
-  mat__plu_blocked_(M, p);
+  mat__plu_blocked_(out, p);
 
-  const mat_elem_t *LU = M->data;
+  const mat_elem_t *LU = out->data;
+  Mat *inv = mat_zeros(n, n);
+  mat_elem_t *X = inv->data;
 
-  // Initialize out to P, which has a 1 in row i and column p[i]
-  memset(out->data, 0, n * n * sizeof(mat_elem_t));
-  for (size_t i = 0; i < n; i++) {
-    out->data[p->data[i] * n + i] = 1.0f;
-  }
+  // Both solves below work on blocks of whole columns, and use the k solved
+  // columns next to a block boundary to update the k on the other side, with k
+  // chosen as in mat__plu_blocked_
 
-  // Forward substitution: solve L * Y = out in-place
-  // L is unit lower triangular (stored in strictly lower part of LU)
-  for (size_t j = 0; j < n; j++) {
-    const mat_elem_t *Lj = &LU[j * n];  // Column j of L
+  // Solve X * U = I. X is upper triangular
+  for (size_t kb = 0, end; kb < n; kb = end) {
+    end = n - kb > NB ? kb + NB : n;
 
-    // Update all columns of out: out[j+1:n, :] -= out[j, :] * L[j+1:n, j]
-    for (size_t col = 0; col < n; col++) {
-      mat_elem_t *out_col = &out->data[col * n];
-      mat_elem_t out_jcol = out_col[j];
-      if (out_jcol == 0) continue;
+    for (size_t j = kb; j < end; j++) {
+      X[j * n + j] = 1;
+      for (size_t i = kb; i < j; i++)
+        mat__axpy_kernel(&X[j * n], -LU[j * n + i], &X[i * n], i + 1);
+      mat__scal_kernel(&X[j * n], 1 / LU[j * n + j], j + 1);
+    }
 
-      for (size_t i = j + 1; i < n; i++) {
-        out_col[i] -= out_jcol * Lj[i];
-      }
+    if (end < n) {
+      size_t k = end & (~end + 1);
+      size_t start = end - k;
+      size_t cols = k < n - end ? k : n - end;
+      mat__gemm_strided_(&X[end * n], n, -1, &X[start * n], n, MAT_NO_TRANS,
+                         &LU[end * n + start], n, MAT_NO_TRANS, end, k, cols,
+                         1);
     }
   }
 
-  // Back substitution: solve U * X = Y in-place
-  // U is upper triangular (stored in upper part of LU including diagonal)
-  for (size_t jj = n; jj > 0; jj--) {
-    size_t j = jj - 1;
-    const mat_elem_t *Uj = &LU[j * n];  // Column j of U
-    mat_elem_t diag_inv = 1.0f / Uj[j];
+  // Solve X * L = U^-1 in place, from the last block to the first
+  for (size_t end = n, kb; end > 0; end = kb) {
+    kb = (end - 1) / NB * NB;
 
-    // Scale row j and update rows above
-    for (size_t col = 0; col < n; col++) {
-      mat_elem_t *out_col = &out->data[col * n];
-      out_col[j] *= diag_inv;
-      mat_elem_t out_jcol = out_col[j];
+    for (size_t j = end; j-- > kb;)
+      for (size_t i = j + 1; i < end; i++)
+        mat__axpy_kernel(&X[j * n], -LU[j * n + i], &X[i * n], n);
 
-      for (size_t i = 0; i < j; i++) {
-        out_col[i] -= out_jcol * Uj[i];
-      }
+    if (kb > 0) {
+      size_t k = kb & (~kb + 1);
+      size_t start = kb - k;
+      size_t cols = k < n - kb ? k : n - kb;
+      mat__gemm_strided_(&X[start * n], n, -1, &X[kb * n], n, MAT_NO_TRANS,
+                         &LU[start * n + kb], n, MAT_NO_TRANS, n, cols, k, 1);
     }
   }
 
-  MAT_FREE_MAT(M);
+  // A^-1 = X * P
+  for (size_t j = 0; j < n; j++)
+    memcpy(&out->data[p->data[j] * n], &X[j * n], n * sizeof(mat_elem_t));
+
+  MAT_FREE_MAT(inv);
   MAT_FREE_PERM(p);
 }
 
