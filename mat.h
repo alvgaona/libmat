@@ -986,9 +986,29 @@ static inline void mat_scratch_free_(void *ptr) { MAT_FREE(ptr); }
 // AXPY: y[0:n] += alpha * x[0:n]
 MAT_INTERNAL_STATIC void mat__axpy_scalar(mat_elem_t *y, mat_elem_t alpha,
                                           const mat_elem_t *x, size_t n) {
+#ifdef MAT_HAS_SCALAR_TILES
+  // Four at a time, so that the stores don't wait for the multiply-adds. The
+  // rest has no loop, which would be slow to set up for a short column
+  for (; n >= 4; n -= 4, y += 4, x += 4) {
+    mat_elem_t y0 = y[0] + alpha * x[0], y1 = y[1] + alpha * x[1];
+    mat_elem_t y2 = y[2] + alpha * x[2], y3 = y[3] + alpha * x[3];
+    y[0] = y0;
+    y[1] = y1;
+    y[2] = y2;
+    y[3] = y3;
+  }
+  if (n >= 2) {
+    mat_elem_t y0 = y[0] + alpha * x[0], y1 = y[1] + alpha * x[1];
+    y[0] = y0;
+    y[1] = y1;
+  }
+  if (n % 2)
+    y[n - 1] += alpha * x[n - 1];
+#else
   for (size_t i = 0; i < n; i++) {
     y[i] += alpha * x[i];
   }
+#endif
 }
 
 #ifdef MAT_HAS_ARM_NEON
@@ -1074,9 +1094,28 @@ MAT_INTERNAL_STATIC void mat__axpy_kernel(mat_elem_t *y, mat_elem_t alpha,
 
 // SCAL: y[0:n] *= alpha
 MAT_INTERNAL_STATIC void mat__scal_scalar(mat_elem_t *y, mat_elem_t alpha, size_t n) {
+#ifdef MAT_HAS_SCALAR_TILES
+  // As in mat__axpy_scalar
+  for (; n >= 4; n -= 4, y += 4) {
+    mat_elem_t y0 = y[0] * alpha, y1 = y[1] * alpha;
+    mat_elem_t y2 = y[2] * alpha, y3 = y[3] * alpha;
+    y[0] = y0;
+    y[1] = y1;
+    y[2] = y2;
+    y[3] = y3;
+  }
+  if (n >= 2) {
+    mat_elem_t y0 = y[0] * alpha, y1 = y[1] * alpha;
+    y[0] = y0;
+    y[1] = y1;
+  }
+  if (n % 2)
+    y[n - 1] *= alpha;
+#else
   for (size_t i = 0; i < n; i++) {
     y[i] *= alpha;
   }
+#endif
 }
 
 #ifdef MAT_HAS_ARM_NEON
