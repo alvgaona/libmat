@@ -6042,7 +6042,8 @@ MAT_INTERNAL_STATIC int mat__chol_unblocked_(mat_elem_t *M, size_t n,
     mat_elem_t diag_sum = mat__dot_kernel(Lj, Lj, j);
     mat_elem_t diag = Lj[j] - diag_sum;
 
-    if (diag <= 0) {
+    // Not `<= 0`, which is false for NaN
+    if (!(diag > 0)) {
       return -1;
     }
     mat_elem_t ljj = MAT_SQRT(diag);
@@ -6123,7 +6124,8 @@ MAT_INTERNAL_STATIC int mat__chol_unblocked_axpy_(mat_elem_t *M, size_t rows,
       mat__axpy_kernel(&colj[j], -ljk, &M[k * ldm + j], rows - j);
     }
 
-    if (colj[j] <= 0) {
+    // Not `<= 0`, which is false for NaN
+    if (!(colj[j] > 0)) {
       return -1;
     }
     mat_elem_t ljj = MAT_SQRT(colj[j]);
@@ -6218,7 +6220,8 @@ MAT_INTERNAL_STATIC int mat__chol_scalar_generic_(Mat *L) {
     }
     mat_elem_t diag = MAT_AT(L, j, j) - sum;
 
-    if (diag <= 0) {
+    // Not `<= 0`, which is false for NaN
+    if (!(diag > 0)) {
       return -1; // Not positive definite
     }
     mat_elem_t ljj = MAT_SQRT(diag);
