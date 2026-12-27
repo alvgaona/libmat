@@ -72,3 +72,9 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 ```bash
 pnpm install
 ```
+
+Preview the next release notes with [git-cliff](https://git-cliff.org):
+
+```bash
+pnpm changelog --unreleased
+```
