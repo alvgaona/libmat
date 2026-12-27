@@ -15,6 +15,14 @@ make check    # run tests
 make clean    # cleanup
 ```
 
+[pixi](https://pixi.sh) can install everything the tests and the Eigen and OpenBLAS benchmarks need, including a shell on Windows. On macOS, the compiler comes from the Xcode command line tools.
+
+```bash
+pixi run check                    # run tests
+pixi run bench-compare            # compare with Eigen and OpenBLAS
+pixi run make bench-compare-gemm  # run any other make target
+```
+
 ## IDE Support
 
 Generate `compile_flags.txt` for clangd:

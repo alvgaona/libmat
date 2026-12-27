@@ -115,7 +115,7 @@ bench-zap-misc: $(ZAP_BENCH_DIR)/bench_zap_misc
 COMPARE_BENCH_DIR = tests/bench/compare
 COMPARE_BENCHES = $(patsubst %.cpp,%,$(wildcard $(COMPARE_BENCH_DIR)/*.cpp))
 COMPARE_CXXFLAGS = $(CXXFLAGS) $(shell pkg-config --cflags eigen3 2>/dev/null) -O3 -I$(COMPARE_BENCH_DIR) -I$(ZAP_BENCH_DIR)
-COMPARE_LDLIBS = $(LDLIBS) -lopenblas -llapacke
+COMPARE_LDLIBS ?= $(LDLIBS) -lopenblas -llapacke
 
 $(COMPARE_BENCH_DIR)/%: $(COMPARE_BENCH_DIR)/%.cpp $(COMPARE_BENCH_DIR)/openblas.h zap.h mat.h
 	$(CXX) $(COMPARE_CXXFLAGS) -o $@ $< $(COMPARE_LDLIBS)
