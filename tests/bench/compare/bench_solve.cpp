@@ -53,20 +53,6 @@ static void fill_random(mat_elem_t* data, size_t n) {
     }
 }
 
-// Make matrix diagonally dominant for better numerical stability
-static void make_diagonally_dominant(mat_elem_t* data, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        Scalar row_sum = 0;
-        for (size_t j = 0; j < n; j++) {
-            if (i != j) {
-                Scalar val = data[j * n + i];  // Column-major
-                row_sum += (val > 0 ? val : -val);
-            }
-        }
-        data[i * n + i] = row_sum + 1.0f;  // Column-major diagonal
-    }
-}
-
 // libmat: solve Ax = b
 void bench_libmat(zap_bencher_t* b, void* param) {
     solve_ctx_t* ctx = (solve_ctx_t*)param;
@@ -138,7 +124,6 @@ int main(int argc, char** argv) {
         lapack_int* ipiv = (lapack_int*)malloc(n * sizeof(lapack_int));
 
         fill_random(A->data, n * n);
-        make_diagonally_dominant(A->data, n);
         fill_random(b_vec->data, n);
 
         // Create Eigen copies

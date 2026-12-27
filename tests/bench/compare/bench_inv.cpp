@@ -48,20 +48,6 @@ static void fill_random(mat_elem_t* data, size_t n) {
     }
 }
 
-// Make matrix diagonally dominant for invertibility
-static void make_invertible(mat_elem_t* data, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        Scalar row_sum = 0;
-        for (size_t j = 0; j < n; j++) {
-            if (i != j) {
-                Scalar val = data[j * n + i];  // Column-major
-                row_sum += (val > 0 ? val : -val);
-            }
-        }
-        data[i * n + i] = row_sum + 1.0f;  // Column-major diagonal
-    }
-}
-
 // libmat: A^(-1)
 void bench_libmat(zap_bencher_t* b, void* param) {
     inv_ctx_t* ctx = (inv_ctx_t*)param;
@@ -127,7 +113,6 @@ int main(int argc, char** argv) {
         lapack_int* ipiv = (lapack_int*)malloc(n * sizeof(lapack_int));
 
         fill_random(A->data, n * n);
-        make_invertible(A->data, n);
 
         // Create Eigen copy
         EigenMatrix eA = Eigen::Map<EigenMatrix>(A->data, n, n);
