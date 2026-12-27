@@ -7027,7 +7027,7 @@ MAT_INTERNAL_STATIC void mat__svd_rotate_cols_(mat_elem_t *data, size_t m,
 // the rotation diagonalizes it.
 static void mat_svd_jacobi_rotation(mat_elem_t a, mat_elem_t b, mat_elem_t c,
                                     mat_elem_t *cs, mat_elem_t *sn) {
-  if (MAT_FABS(c) < MAT_DEFAULT_EPSILON) {
+  if (c == 0) {
     *cs = 1;
     *sn = 0;
     return;
@@ -7154,6 +7154,18 @@ MAT_INTERNAL_STATIC mat_elem_t mat__max_col_norm_(const mat_elem_t *data,
   return MAT_SQRT(max_norm_sq);
 }
 
+// Max absolute entry in a matrix (used to scale inputs before SVD/pinv)
+MAT_INTERNAL_STATIC mat_elem_t mat__max_abs_(const Mat *A) {
+  mat_elem_t max_val = 0;
+  size_t total = A->rows * A->cols;
+  for (size_t i = 0; i < total; i++) {
+    mat_elem_t v = MAT_FABS(A->data[i]);
+    if (v > max_val)
+      max_val = v;
+  }
+  return max_val;
+}
+
 // Shared Jacobi iteration for SVD/pinv
 // W is m×n with columns stored contiguously (column j at W->data[j*m], length m)
 // V is n×n (accumulates right singular vectors)
@@ -7186,7 +7198,8 @@ MAT_INTERNAL_STATIC void mat__svd_jacobi_iter_(mat_elem_t *W_data, size_t m,
         mat_elem_t *col_j = &W_data[j * col_stride];
         mat_elem_t c = mat__dot_kernel(col_i, col_j, m);
 
-        if (MAT_FABS(c) < tol * MAT_SQRT(a * b + tol))
+        if (a <= 0 || b <= 0 ||
+            MAT_FABS(c) <= tol * MAT_SQRT(a) * MAT_SQRT(b))
           continue;
 
         rotations++;
@@ -7196,9 +7209,8 @@ MAT_INTERNAL_STATIC void mat__svd_jacobi_iter_(mat_elem_t *W_data, size_t m,
         mat__svd_rotate_cols_(W_data, col_stride, i, j, cs, sn);
         mat__svd_rotate_cols_(V_data, n, i, j, cs, sn);
 
-        mat_elem_t cs2 = cs * cs, sn2 = sn * sn, cs_sn = cs * sn;
-        col_norms[i] = cs2 * a + sn2 * b - 2 * cs_sn * c;
-        col_norms[j] = sn2 * a + cs2 * b + 2 * cs_sn * c;
+        col_norms[i] = mat__dot_kernel(col_i, col_i, m);
+        col_norms[j] = mat__dot_kernel(col_j, col_j, m);
       }
     }
 
@@ -7243,10 +7255,27 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
   }
 
   // Now m >= n
+  mat_elem_t max_abs = mat__max_abs_(A);
+  if (max_abs == 0) {
+    mat_eye(U);
+    memset(S->data, 0, k * sizeof(mat_elem_t));
+    mat_eye(Vt);
+    return;
+  }
+
   // Use Bidiag+QR for larger matrices (faster), Jacobi for smaller (simpler)
 #define MAT_SVD_BIDIAG_THRESHOLD 20
   if (n >= MAT_SVD_BIDIAG_THRESHOLD) {
-    mat__svd_bidiag_qr_(A, U, S, Vt);
+    Mat *A_scaled = mat_mat(m, n);
+    size_t total = m * n;
+    for (size_t i = 0; i < total; i++) {
+      A_scaled->data[i] = A->data[i] / max_abs;
+    }
+    mat__svd_bidiag_qr_(A_scaled, U, S, Vt);
+    MAT_FREE_MAT(A_scaled);
+    for (size_t i = 0; i < k; i++) {
+      S->data[i] *= max_abs;
+    }
     return;
   }
 
@@ -7259,10 +7288,10 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
   mat_elem_t *W_data = (mat_elem_t *)MAT_MALLOC(m * n * sizeof(mat_elem_t));
   mat_elem_t *V_data = (mat_elem_t *)MAT_MALLOC(n * n * sizeof(mat_elem_t));
 
-  // Copy A to W (converting to column-contiguous layout)
+  // Copy A to W (converting to column-contiguous layout), scaled by max_abs
   for (size_t col = 0; col < n; col++) {
     for (size_t row = 0; row < m; row++) {
-      W_data[col * m + row] = MAT_AT(A, row, col);
+      W_data[col * m + row] = MAT_AT(A, row, col) / max_abs;
     }
   }
 
@@ -7377,7 +7406,7 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
 
   // Copy singular values to S (first k = min(m,n) = n since m >= n)
   for (size_t i = 0; i < k; i++) {
-    S->data[i] = sigma->data[order->data[i]];
+    S->data[i] = sigma->data[order->data[i]] * max_abs;
   }
 
   // Reorthogonalize V (accumulated rotations can drift for large matrices)
@@ -7449,14 +7478,20 @@ MATDEF void mat_pinv(Mat *out, const Mat *A) {
   }
 
   // Now m >= n
+  mat_elem_t max_abs = mat__max_abs_(A);
+  if (max_abs == 0) {
+    memset(out->data, 0, n * m * sizeof(mat_elem_t));
+    return;
+  }
+
   // Use column-contiguous layout for W and V (same as mat_svd)
   mat_elem_t *W_data = (mat_elem_t *)MAT_MALLOC(m * n * sizeof(mat_elem_t));
   mat_elem_t *V_data = (mat_elem_t *)MAT_MALLOC(n * n * sizeof(mat_elem_t));
 
-  // Copy A to W (column-contiguous)
+  // Copy A to W (column-contiguous), scaled by max_abs
   for (size_t col = 0; col < n; col++) {
     for (size_t row = 0; row < m; row++) {
-      W_data[col * m + row] = MAT_AT(A, row, col);
+      W_data[col * m + row] = MAT_AT(A, row, col) / max_abs;
     }
   }
 
@@ -7497,6 +7532,12 @@ MATDEF void mat_pinv(Mat *out, const Mat *A) {
         }
       }
     }
+  }
+
+  // Undo input scaling: pinv(s * A) = pinv(A) / s
+  size_t out_total = n * m;
+  for (size_t i = 0; i < out_total; i++) {
+    out->data[i] /= max_abs;
   }
 
   MAT_FREE(W_data);

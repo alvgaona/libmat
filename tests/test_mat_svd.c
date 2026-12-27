@@ -342,6 +342,99 @@ void test_svd_random_100x100(void) {
     TEST_END();
 }
 
+void test_svd_scaled_entries(void) {
+    TEST_BEGIN("mat_svd/pinv/rank extreme scales (Jacobi and bidiag)");
+    const mat_elem_t scales[] = {1.0f, 0.01f, 1e-5f, 1e10f};
+    const size_t n = 4;
+
+    for (size_t t = 0; t < 4; t++) {
+        mat_elem_t s = scales[t];
+        Mat *A = mat_mat(n, n);
+        Mat *P = mat_mat(n, n);
+        Mat *AP = mat_mat(n, n);
+        Mat *APA = mat_mat(n, n);
+        Mat *U = mat_mat(n, n);
+        Mat *Vt = mat_mat(n, n);
+        Vec *S = mat_vec(n);
+
+        for (size_t i = 0; i < n; i++) {
+            for (size_t j = 0; j < n; j++) {
+                MAT_SET(A, i, j, (mat_elem_t)(i + j) * s);
+            }
+        }
+
+        mat_svd(A, U, S, Vt);
+        mat_pinv(P, A);
+        mat_mul(AP, A, P);
+        mat_mul(APA, AP, A);
+
+        CHECK(mat_rank(A) == 2);
+        CHECK_FLOAT_EQ_TOL(MAT_AT(APA, 3, 3) / s, 6.0f, 1e-3f);
+        CHECK_FLOAT_EQ_TOL(S->data[0] / s, 13.4833f, 1e-3f);
+        CHECK_FLOAT_EQ_TOL(S->data[1] / s, 1.4833f, 1e-3f);
+        CHECK(S->data[2] / s < 1e-4f);
+        CHECK(S->data[3] / s < 1e-4f);
+        CHECK(is_orthogonal(U));
+        CHECK(is_orthogonal_rows(Vt));
+
+        mat_free_mat(A);
+        mat_free_mat(P);
+        mat_free_mat(AP);
+        mat_free_mat(APA);
+        mat_free_mat(U);
+        mat_free_mat(Vt);
+        mat_free_mat(S);
+    }
+
+    // Zero matrix edge case
+    Mat *Z = mat_zeros(3, 3);
+    Mat *U = mat_mat(3, 3);
+    Vec *S = mat_vec(3);
+    Mat *Vt = mat_mat(3, 3);
+    Mat *PZ = mat_mat(3, 3);
+    mat_svd(Z, U, S, Vt);
+    mat_pinv(PZ, Z);
+    CHECK(is_orthogonal(U));
+    CHECK(is_orthogonal_rows(Vt));
+    CHECK(S->data[0] == 0 && S->data[1] == 0 && S->data[2] == 0);
+    CHECK(mat_equals_tol(PZ, Z, 1e-6f));
+    mat_free_mat(Z);
+    mat_free_mat(U);
+    mat_free_mat(S);
+    mat_free_mat(Vt);
+    mat_free_mat(PZ);
+
+    // Bidiagonal path (n >= 20) at extreme scales
+    const mat_elem_t bscales[] = {1.0f, 1e-7f, 1e10f};
+    const size_t bm = 30, bn = 25;
+    mat_elem_t ref_s0 = 0, ref_sn = 0;
+    for (size_t t = 0; t < 3; t++) {
+        mat_elem_t s = bscales[t];
+        srand(42);
+        Mat *A = mat_mat(bm, bn);
+        Mat *BU = mat_mat(bm, bm);
+        Vec *BS = mat_vec(bn);
+        Mat *BVt = mat_mat(bn, bn);
+        for (size_t i = 0; i < bm * bn; i++) {
+            A->data[i] = ((mat_elem_t)rand() / RAND_MAX * 2 - 1) * s;
+        }
+        mat_svd(A, BU, BS, BVt);
+        if (t == 0) {
+            ref_s0 = BS->data[0];
+            ref_sn = BS->data[bn - 1];
+        } else {
+            CHECK_FLOAT_EQ_TOL(BS->data[0] / s, ref_s0, 1e-4f);
+            CHECK_FLOAT_EQ_TOL(BS->data[bn - 1] / s, ref_sn, 1e-4f);
+        }
+        mat_free_mat(A);
+        mat_free_mat(BU);
+        mat_free_mat(BS);
+        mat_free_mat(BVt);
+    }
+
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_svd:\n");
 
@@ -355,6 +448,7 @@ int main(void) {
     test_svd_random_50x30();
     test_svd_random_30x50();
     test_svd_random_100x100();
+    test_svd_scaled_entries();
 
     TEST_SUMMARY();
 }
