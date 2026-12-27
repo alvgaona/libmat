@@ -78,3 +78,10 @@ Preview the next release notes with [git-cliff](https://git-cliff.org):
 ```bash
 pnpm changelog --unreleased
 ```
+
+## Releasing
+
+1. Set the new version in `mat.h` (all four `MAT_VERSION` macros) and `recipe.yaml`, and merge that as `chore(release): prepare for v0.2.0`.
+2. Push the tag with `git tag -m v0.2.0 v0.2.0 && git push origin v0.2.0`.
+
+The `release` workflow checks that the tag matches both files, then publishes the GitHub release and the conda package.
