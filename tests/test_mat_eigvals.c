@@ -71,6 +71,48 @@ void test_eigvals_2x2_symmetric(void) {
     TEST_END();
 }
 
+void test_eigvals_2x2_close(void) {
+    TEST_BEGIN("mat_eigvals 2x2 close eigenvalues");
+    // [[1,2e-4],[5e-5,1]] has eigenvalues 1.0001, 0.9999
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1, 5e-5f,
+        2e-4f, 1
+    });
+    Vec *eig = mat_vec(2);
+
+    mat_eigvals(eig, A);
+    sort_desc(eig->data, 2);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 1.0001f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], 0.9999f, 1e-6f);
+
+    mat_free_mat(A);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
+void test_eigvals_3x3_close(void) {
+    TEST_BEGIN("mat_eigvals 3x3 close eigenvalues");
+    // The 2x2 block stays whole until the eigenvalues are extracted
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+        3, 0, 0,
+        0, 1, 1e-4f,
+        0, 1e-4f, 1
+    });
+    Vec *eig = mat_vec(3);
+
+    mat_eigvals(eig, A);
+    sort_desc(eig->data, 3);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 3.0f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], 1.0001f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(eig->data[2], 0.9999f, 1e-6f);
+
+    mat_free_mat(A);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigvals_3x3_identity(void) {
     TEST_BEGIN("mat_eigvals 3x3 identity");
     Mat *A = mat_reye(3);
@@ -243,6 +285,26 @@ void test_eigvals_sym_2x2(void) {
 
     CHECK_FLOAT_EQ_TOL(eig->data[0], 3.0f, 1e-5f);
     CHECK_FLOAT_EQ_TOL(eig->data[1], 1.0f, 1e-5f);
+
+    mat_free_mat(A);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
+void test_eigvals_sym_2x2_close(void) {
+    TEST_BEGIN("mat_eigvals_sym 2x2 close eigenvalues");
+    // [[1,1e-4],[1e-4,1]] has eigenvalues 1.0001, 0.9999
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1, 1e-4f,
+        1e-4f, 1
+    });
+    Vec *eig = mat_vec(2);
+
+    mat_eigvals_sym(eig, A);
+    sort_desc(eig->data, 2);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 1.0001f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], 0.9999f, 1e-6f);
 
     mat_free_mat(A);
     mat_free_mat(eig);
@@ -489,6 +551,32 @@ void test_eigen_sym_2x2(void) {
     mat_free_mat(Vt);
     mat_free_mat(eig);
     mat_free_mat(VtV);
+    TEST_END();
+}
+
+void test_eigen_sym_2x2_close(void) {
+    TEST_BEGIN("mat_eigen_sym 2x2 close eigenvalues");
+    // [[1,1e-4],[1e-4,1]] has eigenvalues 1.0001, 0.9999
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1, 1e-4f,
+        1e-4f, 1
+    });
+    Mat *V = mat_mat(2, 2);
+    Vec *eig = mat_vec(2);
+
+    mat_eigen_sym(V, eig, A);
+    sort_desc(eig->data, 2);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 1.0001f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], 0.9999f, 1e-6f);
+
+    // The eigenvectors are orthogonal, not the same one twice
+    mat_elem_t dot = MAT_AT(V, 0, 0) * MAT_AT(V, 0, 1) + MAT_AT(V, 1, 0) * MAT_AT(V, 1, 1);
+    CHECK_FLOAT_EQ_TOL(dot, 0.0f, 1e-3f);
+
+    mat_free_mat(A);
+    mat_free_mat(V);
+    mat_free_mat(eig);
     TEST_END();
 }
 
@@ -785,6 +873,32 @@ void test_eigen_2x2_nonsym(void) {
     TEST_END();
 }
 
+void test_eigen_2x2_close(void) {
+    TEST_BEGIN("mat_eigen 2x2 close eigenvalues");
+    // [[1,1e-4],[1e-4,1]] has eigenvalues 1.0001, 0.9999
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1, 1e-4f,
+        1e-4f, 1
+    });
+    Mat *V = mat_mat(2, 2);
+    Vec *eig = mat_vec(2);
+
+    mat_eigen(V, eig, A);
+    sort_desc(eig->data, 2);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 1.0001f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], 0.9999f, 1e-6f);
+
+    // The eigenvectors are orthogonal, not the same one twice
+    mat_elem_t dot = MAT_AT(V, 0, 0) * MAT_AT(V, 0, 1) + MAT_AT(V, 1, 0) * MAT_AT(V, 1, 1);
+    CHECK_FLOAT_EQ_TOL(dot, 0.0f, 1e-3f);
+
+    mat_free_mat(A);
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigen_3x3_identity(void) {
     TEST_BEGIN("mat_eigen 3x3 identity");
     Mat *A = mat_mat(3, 3);
@@ -928,6 +1042,8 @@ int main(void) {
     test_eigvals_1x1();
     test_eigvals_2x2_diagonal();
     test_eigvals_2x2_symmetric();
+    test_eigvals_2x2_close();
+    test_eigvals_3x3_close();
     test_eigvals_3x3_identity();
     test_eigvals_3x3_symmetric();
     test_eigvals_4x4_diagonal();
@@ -939,6 +1055,7 @@ int main(void) {
 
     test_eigvals_sym_1x1();
     test_eigvals_sym_2x2();
+    test_eigvals_sym_2x2_close();
     test_eigvals_sym_3x3();
     test_eigvals_sym_identity();
     test_eigvals_sym_diagonal();
@@ -951,6 +1068,7 @@ int main(void) {
 
     test_eigen_sym_1x1();
     test_eigen_sym_2x2();
+    test_eigen_sym_2x2_close();
     test_eigen_sym_3x3();
     test_eigen_sym_identity();
     test_eigen_sym_diagonal();
@@ -963,6 +1081,7 @@ int main(void) {
     test_eigen_1x1();
     test_eigen_2x2_diagonal();
     test_eigen_2x2_nonsym();
+    test_eigen_2x2_close();
     test_eigen_3x3_identity();
     test_eigen_decomposition_real();
     test_eigen_eigenvalues_match();

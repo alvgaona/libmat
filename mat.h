@@ -7818,8 +7818,7 @@ MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi,
     mat_elem_t d = MAT_AT(H, lo + 1, lo + 1);
 
     mat_elem_t trace = a + d;
-    mat_elem_t det = a * d - b * cc;
-    mat_elem_t disc = trace * trace - 4 * det;
+    mat_elem_t disc = (a - d) * (a - d) + 4 * b * cc;
     mat_elem_t shift = (disc >= 0) ?
       ((MAT_FABS((trace + MAT_SQRT(disc))/2 - d) < MAT_FABS((trace - MAT_SQRT(disc))/2 - d)) ?
        (trace + MAT_SQRT(disc))/2 : (trace - MAT_SQRT(disc))/2) : d;
@@ -8028,8 +8027,7 @@ MAT_INTERNAL_STATIC void mat__eig_2x2_(mat_elem_t a, mat_elem_t b,
                                         mat_elem_t c, mat_elem_t d,
                                         mat_elem_t *sr, mat_elem_t *si) {
   mat_elem_t trace = a + d;
-  mat_elem_t det = a * d - b * c;
-  mat_elem_t disc = trace * trace - 4 * det;
+  mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
 
   if (disc >= 0) {
     mat_elem_t sqrt_disc = MAT_SQRT(disc);
@@ -8496,8 +8494,7 @@ MAT_INTERNAL_STATIC size_t mat__extract_eigvals_(Vec *out, const Mat *H,
         mat_elem_t d = MAT_AT(H, i + 1, i + 1);
 
         mat_elem_t trace = a + d;
-        mat_elem_t det = a * d - b * c;
-        mat_elem_t disc = trace * trace - 4 * det;
+        mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
 
         if (disc >= 0) {
           // Real eigenvalues
@@ -9031,8 +9028,7 @@ MAT_INTERNAL_STATIC void mat__eigvals_sym_scalar_(Vec *out, const Mat *A) {
     mat_elem_t d = MAT_AT(A, 1, 1);
 
     mat_elem_t trace = a + d;
-    mat_elem_t det = a * d - b * b;  // symmetric: c = b
-    mat_elem_t disc = trace * trace - 4 * det;
+    mat_elem_t disc = (a - d) * (a - d) + 4 * b * b;
 
     mat_elem_t sqrt_disc = (disc > 0) ? MAT_SQRT(disc) : 0;
     out->data[0] = (trace + sqrt_disc) / 2;
@@ -9086,8 +9082,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
     mat_elem_t d = MAT_AT(A, 1, 1);
 
     mat_elem_t trace = a + d;
-    mat_elem_t det = a * d - b * b;
-    mat_elem_t disc = trace * trace - 4 * det;
+    mat_elem_t disc = (a - d) * (a - d) + 4 * b * b;
     mat_elem_t sqrt_disc = (disc > 0) ? MAT_SQRT(disc) : 0;
 
     // lambda_small < lambda_large (ascending order)
@@ -9215,8 +9210,7 @@ MAT_INTERNAL_STATIC void mat__eigvals_scalar_(Vec *out, const Mat *A) {
     mat_elem_t d = MAT_AT(A, 1, 1);
 
     mat_elem_t trace = a + d;
-    mat_elem_t det = a * d - b * c;
-    mat_elem_t disc = trace * trace - 4 * det;
+    mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
 
     if (disc >= 0) {
       mat_elem_t sqrt_disc = MAT_SQRT(disc);
@@ -9283,8 +9277,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
     mat_elem_t d = MAT_AT(A, 1, 1);
 
     mat_elem_t trace = a + d;
-    mat_elem_t det = a * d - b * c;
-    mat_elem_t disc = trace * trace - 4 * det;
+    mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
 
     if (disc >= 0) {
       // Real eigenvalues
