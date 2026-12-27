@@ -909,8 +909,9 @@ static inline void mat_scratch_init_(void) {
 static inline void *mat_scratch_alloc_(size_t bytes) {
   mat_scratch_init_();
   bytes = (bytes + 15) & ~15; // align to 16 bytes for NEON
-  if (mat_scratch_.offset + bytes > mat_scratch_.size) {
-    // Fall back to heap if arena is full
+  // Fall back to heap if arena is full. >= keeps every arena pointer below its
+  // end, which mat_scratch_free_ relies on
+  if (mat_scratch_.offset + bytes >= mat_scratch_.size) {
     return MAT_MALLOC(bytes);
   }
   void *ptr = mat_scratch_.buf + mat_scratch_.offset;
@@ -918,7 +919,14 @@ static inline void *mat_scratch_alloc_(size_t bytes) {
   return ptr;
 }
 
-static inline void mat_scratch_reset_(void) { mat_scratch_.offset = 0; }
+// Free in reverse order of allocation
+static inline void mat_scratch_free_(void *ptr) {
+  size_t offset = (size_t)((uintptr_t)ptr - (uintptr_t)mat_scratch_.buf);
+  if (offset < mat_scratch_.size)
+    mat_scratch_.offset = offset;
+  else
+    MAT_FREE(ptr);
+}
 #else
 // No scratch arena - use malloc/free directly
 static inline void *mat_scratch_alloc_(size_t bytes) {
@@ -2845,12 +2853,8 @@ mat__gemm_strided_neon_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
     }
   }
 
-#ifndef MAT_NO_SCRATCH
-  mat_scratch_reset_();
-#else
   mat_scratch_free_(packed_b);
   mat_scratch_free_(packed_a);
-#endif
 }
 #endif // MAT_HAS_ARM_NEON
 
@@ -5303,11 +5307,7 @@ mat__gemm_lower_strided_neon_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
     }
   }
 
-#ifndef MAT_NO_SCRATCH
-  mat_scratch_reset_();
-#else
   mat_scratch_free_(Bt);
-#endif
 }
 #endif
 
@@ -5871,11 +5871,7 @@ MAT_INTERNAL_STATIC void mat__syrk_t_lower_(mat_elem_t *C, size_t ldc,
                                            const mat_elem_t *A, size_t lda,
                                            size_t n, size_t k,
                                            mat_elem_t beta) {
-#ifndef MAT_NO_SCRATCH
   mat_elem_t *At = (mat_elem_t *)mat_scratch_alloc_(n * k * sizeof(mat_elem_t));
-#else
-  mat_elem_t *At = (mat_elem_t *)mat_scratch_alloc_(n * k * sizeof(mat_elem_t));
-#endif
 
   // Fast blocked transpose, At is n x k in column-major order
   mat__transpose_block_(At, n, A, lda, k, n);
@@ -5883,11 +5879,7 @@ MAT_INTERNAL_STATIC void mat__syrk_t_lower_(mat_elem_t *C, size_t ldc,
   // Use optimized lower SYRK
   mat__syrk_lower_(C, ldc, alpha, At, n, n, k, beta);
 
-#ifndef MAT_NO_SCRATCH
-  mat_scratch_reset_();
-#else
   mat_scratch_free_(At);
-#endif
 }
 
 // Symmetric rank-k update for upper triangle (transposed): C = alpha * A^T * A
