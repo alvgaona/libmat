@@ -149,8 +149,9 @@ int main(void) {
     test_inv_random(10, 0, "inv_random_10x10");
     test_inv_random(50, 0, "inv_random_50x50");
     test_inv_random(100, 0, "inv_random_100x100");
-    test_inv_random(3, 1, "inv_row_swaps_3x3");
-    test_inv_random(10, 3, "inv_row_swaps_10x10");
+    for (size_t n = 1; n <= 40; n++) {
+        test_inv_random(n, 1, "inv_row_swaps_1x1_to_40x40");
+    }
     test_inv_random(64, 5, "inv_row_swaps_64x64");
     test_inv_random(100, 7, "inv_row_swaps_100x100");
     test_inv_in_place();
