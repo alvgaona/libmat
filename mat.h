@@ -185,6 +185,7 @@ typedef double mat_elem_t;
 #ifndef MAT_DEFAULT_EPSILON
 #define MAT_DEFAULT_EPSILON 1e-9
 #endif
+#define MAT_MACHINE_EPSILON DBL_EPSILON
 #define MAT_FABS fabs
 #define MAT_SQRT sqrt
 #define MAT_HUGE_VAL HUGE_VAL
@@ -193,6 +194,7 @@ typedef float mat_elem_t;
 #ifndef MAT_DEFAULT_EPSILON
 #define MAT_DEFAULT_EPSILON 1e-6f
 #endif
+#define MAT_MACHINE_EPSILON FLT_EPSILON
 #define MAT_FABS fabsf
 #define MAT_SQRT sqrtf
 #define MAT_HUGE_VAL HUGE_VALF
@@ -826,7 +828,7 @@ MATDEF int mat_plu(const Mat *A, Mat *L, Mat *U, Perm *p);
 MATDEF int mat_chol(const Mat *A, Mat *L);
 
 // Singular value decomposition (A = U * S * Vt).
-// Uses one-sided Jacobi algorithm.
+// Uses one-sided Jacobi for small matrices and bidiagonal QR for larger ones.
 // U is m x m orthogonal, S is min(m,n) vector of singular values (descending),
 // Vt is n x n orthogonal (V transposed).
 MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt);
@@ -6583,6 +6585,17 @@ MATDEF mat_elem_t mat_det(const Mat *A) {
 // Column-major SVD helpers - columns are contiguous for efficient SIMD
 // W->data is column-major: W->data[row + col*m] = W[row, col]
 
+// Copy A to W divided by its largest absolute value, and return that value.
+// The code below squares entries, which overflows or underflows without this,
+// and takes anything under MAT_MACHINE_EPSILON for a rounding error.
+MAT_INTERNAL_STATIC mat_elem_t mat__svd_scaled_copy_(mat_elem_t *W,
+                                                     const Mat *A) {
+  mat_elem_t scale = mat_norm_max(A);
+  if (scale == 0) scale = 1;
+  for (size_t i = 0; i < A->rows * A->cols; i++) W[i] = A->data[i] / scale;
+  return scale;
+}
+
 /* Bidiagonalization */
 
 // Apply Householder from left to zero out column below diagonal
@@ -6659,7 +6672,7 @@ MAT_INTERNAL_STATIC void mat__bidiag_(mat_elem_t *A, size_t m, size_t n,
       mat_elem_t norm = MAT_SQRT(mat__dot_kernel(v_left, v_left, vlen));
       mat_elem_t tau_l = 0;
 
-      if (norm > MAT_DEFAULT_EPSILON) {
+      if (norm > MAT_MACHINE_EPSILON) {
         mat_elem_t x0 = v_left[0];
         mat_elem_t beta = (x0 >= 0) ? -norm : norm;
         tau_l = (beta - x0) / beta;
@@ -6707,7 +6720,7 @@ MAT_INTERNAL_STATIC void mat__bidiag_(mat_elem_t *A, size_t m, size_t n,
       mat_elem_t norm = MAT_SQRT(mat__dot_kernel(v_right, v_right, vlen));
       mat_elem_t tau_r = 0;
 
-      if (norm > MAT_DEFAULT_EPSILON) {
+      if (norm > MAT_MACHINE_EPSILON) {
         mat_elem_t x0 = v_right[0];
         mat_elem_t beta = (x0 >= 0) ? -norm : norm;
         tau_r = (beta - x0) / beta;
@@ -6971,15 +6984,19 @@ MAT_INTERNAL_STATIC void mat__svd_qr_bidiag_(mat_elem_t *d, mat_elem_t *e, size_
                                             mat_elem_t *U, size_t m,
                                             mat_elem_t *V) {
   const int max_iters = 30 * (int)n;
-  const mat_elem_t tol = MAT_DEFAULT_EPSILON;
+
+  // Entries up to this size are rounding errors of the largest one
+  mat_elem_t d_max = mat__amax_kernel(d, n);
+  mat_elem_t e_max = mat__amax_kernel(e, n - 1);
+  const mat_elem_t tol =
+      2 * MAT_MACHINE_EPSILON * (d_max > e_max ? d_max : e_max);
 
   size_t q = n - 1;  // End of active submatrix
   int iter = 0;
 
   while (q > 0 && iter < max_iters) {
     // Check for negligible e[q-1] (convergence)
-    mat_elem_t thresh = tol * (MAT_FABS(d[q - 1]) + MAT_FABS(d[q]));
-    if (MAT_FABS(e[q - 1]) <= thresh) {
+    if (MAT_FABS(e[q - 1]) <= tol) {
       e[q - 1] = 0;
       q--;
       continue;
@@ -6988,8 +7005,7 @@ MAT_INTERNAL_STATIC void mat__svd_qr_bidiag_(mat_elem_t *d, mat_elem_t *e, size_
     // Find start of active submatrix (p)
     size_t p = q - 1;
     while (p > 0) {
-      thresh = tol * (MAT_FABS(d[p - 1]) + MAT_FABS(d[p]));
-      if (MAT_FABS(e[p - 1]) <= thresh) {
+      if (MAT_FABS(e[p - 1]) <= tol) {
         e[p - 1] = 0;
         break;
       }
@@ -6997,32 +7013,42 @@ MAT_INTERNAL_STATIC void mat__svd_qr_bidiag_(mat_elem_t *d, mat_elem_t *e, size_
     }
 
     // Check for zero diagonal in active submatrix
-    int found_zero = 0;
-    for (size_t k = p; k <= q; k++) {
-      if (MAT_FABS(d[k]) < tol) {
-        // Zero out row k by chasing with Givens rotations
-        d[k] = 0;
-        if (k < q) {
-          for (size_t j = k; j < q; j++) {
-            mat_elem_t c, s;
-            mat__givens_(d[j + 1], e[j], &c, &s);
-            d[j + 1] = c * d[j + 1] + s * e[j];
-            if (j + 1 < q) {
-              mat_elem_t tmp = -s * e[j + 1];
-              e[j + 1] = c * e[j + 1];
-              e[j] = tmp;
-            } else {
-              e[j] = 0;
-            }
-            if (U) mat__givens_cols_(U, m, m, k, j + 1, c, s);
+    size_t k = p;
+    while (k <= q && !(MAT_FABS(d[k]) <= tol)) k++;
+    if (k <= q) {
+      // Clear the entry of e next to the zero, which splits the submatrix.
+      // Each rotation moves it one place further, until it leaves the matrix.
+      mat_elem_t c, s, extra;
+      d[k] = 0;
+      if (k < q) {
+        // Rotate row k with the rows below it
+        extra = e[k];
+        e[k] = 0;
+        for (size_t j = k + 1; j <= q; j++) {
+          mat__givens_(d[j], extra, &c, &s);
+          d[j] = c * d[j] + s * extra;
+          if (j < q) {
+            extra = -s * e[j];
+            e[j] *= c;
           }
+          if (U) mat__givens_cols_(U, m, m, j, k, c, s);
         }
-        found_zero = 1;
-        break;
+      } else {
+        // Rotate column q with the columns before it
+        extra = e[q - 1];
+        e[q - 1] = 0;
+        for (size_t j = q; j-- > p;) {
+          mat__givens_(d[j], extra, &c, &s);
+          d[j] = c * d[j] + s * extra;
+          if (j > p) {
+            extra = -s * e[j - 1];
+            e[j - 1] *= c;
+          }
+          if (V) mat__givens_cols_(V, n, n, j, q, c, s);
+        }
       }
+      continue;
     }
-
-    if (found_zero) continue;
 
     // Perform one QR step
     mat__svd_qr_step_(d, e, p, q, U, m, V, n);
@@ -7045,8 +7071,9 @@ MAT_INTERNAL_STATIC void mat__svd_qr_bidiag_(mat_elem_t *d, mat_elem_t *e, size_
 
 // Complete bidiagonalization + QR iteration SVD
 // Input: A (m x n, m >= n), column-major
-// Output: U (m x m), S (n singular values), Vt (n x n)
-MAT_INTERNAL_STATIC void mat__svd_bidiag_qr_(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
+// Output: U (m x m), S (n scaled singular values), Vt (n x n)
+MAT_INTERNAL_STATIC mat_elem_t mat__svd_bidiag_qr_(const Mat *A, Mat *U, Vec *S,
+                                                   Mat *Vt) {
   size_t m = A->rows;
   size_t n = A->cols;
 
@@ -7059,12 +7086,7 @@ MAT_INTERNAL_STATIC void mat__svd_bidiag_qr_(const Mat *A, Mat *U, Vec *S, Mat *
   mat_elem_t *U_qr = (mat_elem_t *)MAT_MALLOC(m * m * sizeof(mat_elem_t));
   mat_elem_t *V_qr = (mat_elem_t *)MAT_MALLOC(n * n * sizeof(mat_elem_t));
 
-  // Copy A to workspace (column-major)
-  for (size_t j = 0; j < n; j++) {
-    for (size_t i = 0; i < m; i++) {
-      B[j * m + i] = MAT_AT(A, i, j);
-    }
-  }
+  mat_elem_t scale = mat__svd_scaled_copy_(B, A);
 
   // Step 1: Bidiagonalize
   mat__bidiag_(B, m, n, m, d, e, U_b, V_b);
@@ -7134,6 +7156,7 @@ MAT_INTERNAL_STATIC void mat__svd_bidiag_qr_(const Mat *A, Mat *U, Vec *S, Mat *
   MAT_FREE(U_b); MAT_FREE(V_b);
   MAT_FREE(U_qr); MAT_FREE(V_qr);
   MAT_FREE(perm);
+  return scale;
 }
 
 // Apply Jacobi rotation to columns i and j (column-major data)
@@ -7181,15 +7204,9 @@ MAT_INTERNAL_STATIC void mat__svd_rotate_cols_(mat_elem_t *data, size_t m,
 
 // Compute Jacobi rotation parameters to zero out off-diagonal element.
 // Given symmetric 2x2 matrix [[a, c], [c, b]], compute cos and sin such that
-// the rotation diagonalizes it.
+// the rotation diagonalizes it. c must not be zero.
 static void mat_svd_jacobi_rotation(mat_elem_t a, mat_elem_t b, mat_elem_t c,
                                     mat_elem_t *cs, mat_elem_t *sn) {
-  if (MAT_FABS(c) < MAT_DEFAULT_EPSILON) {
-    *cs = 1;
-    *sn = 0;
-    return;
-  }
-
   mat_elem_t tau = (b - a) / (2 * c);
   mat_elem_t t;
 
@@ -7313,6 +7330,7 @@ MAT_INTERNAL_STATIC mat_elem_t mat__max_col_norm_(const mat_elem_t *data,
 
 // Shared Jacobi iteration for SVD/pinv
 // W is m×n with columns stored contiguously (column j at W->data[j*m], length m)
+// and has to come from mat__svd_scaled_copy_
 // V is n×n (accumulates right singular vectors)
 // After iteration: W[:,j] = σ_j * u_j, V[:,j] = v_j
 // col_stride: stride between columns in W (= m for column-major, = W->cols for row-major)
@@ -7320,33 +7338,43 @@ MAT_INTERNAL_STATIC void mat__svd_jacobi_iter_(mat_elem_t *W_data, size_t m,
                                                mat_elem_t *V_data, size_t n,
                                                size_t col_stride) {
   const int max_sweeps = 30;
-  const mat_elem_t tol = MAT_DEFAULT_EPSILON;
+  const mat_elem_t tol = MAT_MACHINE_EPSILON;
+  // The rounding error of a dot product can grow like this, so c may never get
+  // below tol. Rotations under this limit don't ask for another sweep
+  const mat_elem_t noise = MAT_SQRT((mat_elem_t)m);
 
   mat_elem_t *col_norms = (mat_elem_t *)MAT_MALLOC(n * sizeof(mat_elem_t));
 
-  // Compute initial column norms (columns are contiguous)
-  for (size_t j = 0; j < n; j++) {
-    mat_elem_t *col_j = &W_data[j * col_stride];
-    col_norms[j] = mat__dot_kernel(col_j, col_j, m);
-  }
-
   for (int sweep = 0; sweep < max_sweeps; sweep++) {
     int rotations = 0;
+
+    // Compute squared column norms (columns are contiguous). The updates below
+    // lose precision when a column shrinks, so start each sweep afresh
+    for (size_t j = 0; j < n; j++) {
+      mat_elem_t *col_j = &W_data[j * col_stride];
+      col_norms[j] = mat__dot_kernel(col_j, col_j, m);
+    }
 
     for (size_t i = 0; i < n - 1; i++) {
       for (size_t j = i + 1; j < n; j++) {
         mat_elem_t a = col_norms[i];
         mat_elem_t b = col_norms[j];
 
+        // Skip columns that are only rounding errors
+        if (a <= tol * tol || b <= tol * tol)
+          continue;
+
         // Compute dot product of columns i and j
         mat_elem_t *col_i = &W_data[i * col_stride];
         mat_elem_t *col_j = &W_data[j * col_stride];
         mat_elem_t c = mat__dot_kernel(col_i, col_j, m);
 
-        if (MAT_FABS(c) < tol * MAT_SQRT(a * b + tol))
+        mat_elem_t limit = tol * MAT_SQRT(a * b);
+        if (MAT_FABS(c) <= limit)
           continue;
 
-        rotations++;
+        if (MAT_FABS(c) > noise * limit)
+          rotations++;
         mat_elem_t cs, sn;
         mat_svd_jacobi_rotation(a, b, c, &cs, &sn);
 
@@ -7366,7 +7394,10 @@ MAT_INTERNAL_STATIC void mat__svd_jacobi_iter_(mat_elem_t *W_data, size_t m,
   MAT_FREE(col_norms);
 }
 
-MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
+// Decompose A / scale and return scale. Rank and condition number only need
+// ratios of singular values, which remain meaningful even if scale * S overflows.
+MAT_INTERNAL_STATIC mat_elem_t mat__svd_scaled_(const Mat *A, Mat *U, Vec *S,
+                                                Mat *Vt) {
   MAT_ASSERT_MAT(A);
   MAT_ASSERT_MAT(U);
   MAT_ASSERT_MAT(S);
@@ -7387,7 +7418,7 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
     Mat *Ut_temp = mat_mat(n, n);
     Mat *V_temp = mat_mat(m, m);
 
-    mat_svd(At, Ut_temp, S, V_temp);
+    mat_elem_t scale = mat__svd_scaled_(At, Ut_temp, S, V_temp);
 
     // U = V_temp^T, Vt = Ut_temp^T
     mat_t(U, V_temp);
@@ -7396,15 +7427,14 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
     MAT_FREE_MAT(At);
     MAT_FREE_MAT(Ut_temp);
     MAT_FREE_MAT(V_temp);
-    return;
+    return scale;
   }
 
   // Now m >= n
   // Use Bidiag+QR for larger matrices (faster), Jacobi for smaller (simpler)
 #define MAT_SVD_BIDIAG_THRESHOLD 20
   if (n >= MAT_SVD_BIDIAG_THRESHOLD) {
-    mat__svd_bidiag_qr_(A, U, S, Vt);
-    return;
+    return mat__svd_bidiag_qr_(A, U, S, Vt);
   }
 
   // Jacobi SVD for small matrices
@@ -7416,12 +7446,7 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
   mat_elem_t *W_data = (mat_elem_t *)MAT_MALLOC(m * n * sizeof(mat_elem_t));
   mat_elem_t *V_data = (mat_elem_t *)MAT_MALLOC(n * n * sizeof(mat_elem_t));
 
-  // Copy A to W (converting to column-contiguous layout)
-  for (size_t col = 0; col < n; col++) {
-    for (size_t row = 0; row < m; row++) {
-      W_data[col * m + row] = MAT_AT(A, row, col);
-    }
-  }
+  mat_elem_t scale = mat__svd_scaled_copy_(W_data, A);
 
   // Initialize V to identity (column-contiguous)
   memset(V_data, 0, n * n * sizeof(mat_elem_t));
@@ -7432,7 +7457,8 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
   // Run Jacobi iteration (columns are contiguous, stride = m for W, n for V)
   mat__svd_jacobi_iter_(W_data, m, V_data, n, m);
 
-  const mat_elem_t tol = MAT_DEFAULT_EPSILON;
+  // Twice what the iteration skips, as skipped columns may not be orthogonal
+  const mat_elem_t tol = 2 * MAT_MACHINE_EPSILON;
 
   // Extract singular values (column norms of W)
   Perm *order = mat_perm(n);
@@ -7499,7 +7525,7 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
     }
 
     // Normalize and copy back to U
-    if (mat_normalize(v) > tol) {
+    if (mat_normalize(v) > MAT_DEFAULT_EPSILON) {
       for (size_t i = 0; i < m; i++) {
         MAT_SET(U, i, col, v->data[i]);
       }
@@ -7524,7 +7550,7 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
     }
 
     // Normalize and add as new column if norm is significant
-    if (mat_normalize(v) > tol) {
+    if (mat_normalize(v) > MAT_DEFAULT_EPSILON) {
       for (size_t i = 0; i < m; i++) {
         MAT_SET(U, i, u_col, v->data[i]);
       }
@@ -7579,6 +7605,12 @@ MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
   MAT_FREE(V_data);
   MAT_FREE_PERM(order);
   MAT_FREE_MAT(sigma);
+  return scale;
+}
+
+MATDEF void mat_svd(const Mat *A, Mat *U, Vec *S, Mat *Vt) {
+  mat_elem_t scale = mat__svd_scaled_(A, U, S, Vt);
+  mat_scale(S, scale);
 }
 
 // Moore-Penrose pseudoinverse via thin SVD (Jacobi)
@@ -7610,12 +7642,7 @@ MATDEF void mat_pinv(Mat *out, const Mat *A) {
   mat_elem_t *W_data = (mat_elem_t *)MAT_MALLOC(m * n * sizeof(mat_elem_t));
   mat_elem_t *V_data = (mat_elem_t *)MAT_MALLOC(n * n * sizeof(mat_elem_t));
 
-  // Copy A to W (column-contiguous)
-  for (size_t col = 0; col < n; col++) {
-    for (size_t row = 0; row < m; row++) {
-      W_data[col * m + row] = MAT_AT(A, row, col);
-    }
-  }
+  mat_elem_t scale = mat__svd_scaled_copy_(W_data, A);
 
   // Initialize V to identity (column-contiguous)
   memset(V_data, 0, n * n * sizeof(mat_elem_t));
@@ -7656,6 +7683,9 @@ MATDEF void mat_pinv(Mat *out, const Mat *A) {
     }
   }
 
+  // pinv(A) = pinv(A / scale) / scale
+  for (size_t i = 0; i < n * m; i++) out->data[i] /= scale;
+
   MAT_FREE(W_data);
   MAT_FREE(V_data);
 }
@@ -7674,11 +7704,11 @@ MATDEF size_t mat_rank(const Mat *A) {
   Vec *S = mat_vec(k);
   Mat *Vt = mat_mat(n, n);
 
-  mat_svd(A, U, S, Vt);
+  mat__svd_scaled_(A, U, S, Vt);
 
-  // Tolerance based on max singular value (S[0] is the largest)
+  // Tolerance relative to the largest singular value.
   mat_elem_t tol =
-      (mat_elem_t)(m > n ? m : n) * S->data[0] * MAT_DEFAULT_EPSILON;
+      (mat_elem_t)(m > n ? m : n) * MAT_DEFAULT_EPSILON * S->data[0];
 
   // Count singular values above tolerance
   size_t rank = 0;
@@ -7707,7 +7737,7 @@ MATDEF mat_elem_t mat_cond(const Mat *A) {
   Vec *S = mat_vec(k);
   Mat *Vt = mat_mat(n, n);
 
-  mat_svd(A, U, S, Vt);
+  mat__svd_scaled_(A, U, S, Vt);
 
   // S[0] is max, S[k-1] is min (singular values are sorted descending)
   mat_elem_t sigma_max = S->data[0];
@@ -7717,8 +7747,8 @@ MATDEF mat_elem_t mat_cond(const Mat *A) {
   MAT_FREE_MAT(S);
   MAT_FREE_MAT(Vt);
 
-  // Handle singular matrices
-  if (sigma_min < MAT_DEFAULT_EPSILON * sigma_max) {
+  // Handle singular matrices, including zero
+  if (sigma_min <= MAT_DEFAULT_EPSILON * sigma_max) {
     return MAT_HUGE_VAL;
   }
 

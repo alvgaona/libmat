@@ -2,6 +2,7 @@
 #define MAT_IMPLEMENTATION
 #include "mat.h"
 #include "test.h"
+#include <float.h>
 
 // Check if U^T * U = I (U is orthogonal)
 static int is_orthogonal_tol(const Mat *U, mat_elem_t tol) {
@@ -342,6 +343,182 @@ void test_svd_random_100x100(void) {
     TEST_END();
 }
 
+// Check the SVD of A to working precision, at any scale
+static int check_svd(const Mat *A, Vec *S) {
+    size_t m = A->rows, n = A->cols;
+    mat_elem_t eps = sizeof(mat_elem_t) == sizeof(double) ? DBL_EPSILON : FLT_EPSILON;
+    mat_elem_t tol = 4 * (m > n ? m : n) * eps;
+    Mat *U = mat_mat(m, m);
+    Mat *Vt = mat_mat(n, n);
+
+    mat_svd(A, U, S, Vt);
+
+    int ok = is_orthogonal_tol(U, tol) && is_orthogonal_rows_tol(Vt, tol);
+    for (size_t i = 0; i < S->rows; i++)
+        ok = ok && S->data[i] >= 0 && (i == 0 || S->data[i] <= S->data[i - 1]);
+
+    // Compare A / S[0] with U * (S / S[0]) * Vt, which can't overflow
+    mat_elem_t scale = S->data[0] == 0 ? 1 : S->data[0];
+    Mat *B = mat_mat(m, n);
+    Vec *T = mat_vec(S->rows);
+    for (size_t i = 0; i < m * n; i++) B->data[i] = A->data[i] / scale;
+    for (size_t i = 0; i < S->rows; i++) T->data[i] = S->data[i] / scale;
+    ok = ok && check_reconstruction(B, U, T, Vt, tol);
+
+    if (!ok) printf("  wrong SVD for %dx%d, S[0] = %g\n", (int)m, (int)n, (double)S->data[0]);
+    mat_free_mat(U);
+    mat_free_mat(Vt);
+    mat_free_mat(B);
+    mat_free_mat(T);
+    return ok;
+}
+
+// Both sides of the switch from Jacobi to bidiagonalization at 20 columns
+static const size_t shapes[][2] = {{4, 4}, {19, 19}, {30, 5}, {5, 30},
+                                   {20, 20}, {40, 25}, {25, 40}};
+#define NUM_SHAPES (sizeof(shapes) / sizeof(shapes[0]))
+
+void test_svd_zero_matrix(void) {
+    TEST_BEGIN("mat_svd zero matrix");
+    for (size_t t = 0; t < NUM_SHAPES; t++) {
+        size_t m = shapes[t][0], n = shapes[t][1];
+        Mat *A = mat_zeros(m, n);
+        Vec *S = mat_vec(m < n ? m : n);
+        CHECK(check_svd(A, S));
+        CHECK(S->data[0] == 0);
+        mat_free_mat(A);
+        mat_free_mat(S);
+    }
+    TEST_END();
+}
+
+// Issue #47: these were only accurate to about 1e-9 in double precision
+void test_svd_working_precision(void) {
+    TEST_BEGIN("mat_svd working precision");
+    size_t sizes[][2] = {{10, 10}, {100, 100}, {100, 12}, {12, 100}, {50, 30}, {30, 50}};
+    for (size_t t = 0; t < sizeof(sizes) / sizeof(sizes[0]); t++) {
+        size_t m = sizes[t][0], n = sizes[t][1];
+        Mat *A = mat_mat(m, n);
+        Vec *S = mat_vec(m < n ? m : n);
+        for (size_t i = 0; i < m; i++)
+            for (size_t j = 0; j < n; j++) {
+                double x = (double)(i * n + j);
+                MAT_SET(A, i, j, sin(x * x));
+            }
+        CHECK(check_svd(A, S));
+        mat_free_mat(A);
+        mat_free_mat(S);
+    }
+    TEST_END();
+}
+
+// Issue #25: small singular values were wrong when they are far apart
+void test_svd_known_values(void) {
+    TEST_BEGIN("mat_svd singular values from 1 to 1e-6");
+    for (size_t n = 15; n <= 30; n += 15) {
+        mat_elem_t eps = sizeof(mat_elem_t) == sizeof(double) ? DBL_EPSILON : FLT_EPSILON;
+        Mat *A = mat_mat(n, n);
+        Vec *S = mat_vec(n);
+        // A = H * D * G, where H and G are reflections along (1, ..., 1) and
+        // (1, ..., n), so its singular values are the entries of D
+        double gg = n * (n + 1) * (2 * n + 1) / 6.0;
+        for (size_t i = 0; i < n; i++)
+            for (size_t j = 0; j < n; j++) {
+                double sum = 0;
+                for (size_t k = 0; k < n; k++) {
+                    double h = (i == k) - 2.0 / n;
+                    double g = (k == j) - 2.0 * (k + 1) * (j + 1) / gg;
+                    sum += h * pow(10, -6.0 * k / (n - 1)) * g;
+                }
+                MAT_SET(A, i, j, sum);
+            }
+        CHECK(check_svd(A, S));
+        for (size_t k = 0; k < n; k++)
+            CHECK_FLOAT_EQ_TOL(S->data[k], (mat_elem_t)pow(10, -6.0 * k / (n - 1)), 4 * n * eps);
+        mat_free_mat(A);
+        mat_free_mat(S);
+    }
+    TEST_END();
+}
+
+// Rows or columns that shrink to 1e-12 give singular values down to roundoff
+void test_svd_graded(void) {
+    TEST_BEGIN("mat_svd graded rows and columns");
+    for (size_t n = 15; n <= 30; n += 15) {
+        Mat *A = mat_mat(n, n);
+        Mat *At = mat_mat(n, n);
+        Vec *S = mat_vec(n);
+        for (size_t i = 0; i < n; i++)
+            for (size_t j = 0; j < n; j++) {
+                double x = (double)(i * n + j);
+                MAT_SET(A, i, j, sin(x * x) * pow(10, -12.0 * i / (n - 1)));
+            }
+        mat_t(At, A);
+        CHECK(check_svd(A, S));
+        CHECK(check_svd(At, S));
+        mat_free_mat(A);
+        mat_free_mat(At);
+        mat_free_mat(S);
+    }
+    TEST_END();
+}
+
+// Two equal columns far below roundoff must not both end up in U
+void test_svd_tiny_equal_columns(void) {
+    TEST_BEGIN("mat_svd tiny equal columns");
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+        1, 0, 0,
+        0, 1e-20f, 1e-20f,
+        0, 0, 0
+    });
+    Vec *S = mat_vec(3);
+    CHECK(check_svd(A, S));
+    mat_free_mat(A);
+    mat_free_mat(S);
+    TEST_END();
+}
+
+// Issue #25: the scale of A must not matter. A has rank 2.
+void test_svd_scaled(void) {
+    TEST_BEGIN("mat_svd small and large entries");
+    double scales[] = {1, 0.01, 1e-5, 1e10, 1e-30, 1e30};
+    for (size_t t = 0; t < NUM_SHAPES; t++) {
+        size_t m = shapes[t][0], n = shapes[t][1];
+        Mat *A = mat_mat(m, n);
+        Vec *S = mat_vec(m < n ? m : n);
+        for (size_t k = 0; k < sizeof(scales) / sizeof(scales[0]); k++) {
+            for (size_t i = 0; i < m; i++)
+                for (size_t j = 0; j < n; j++) MAT_SET(A, i, j, (i + j) * scales[k]);
+            CHECK(check_svd(A, S));
+        }
+        mat_free_mat(A);
+        mat_free_mat(S);
+    }
+    TEST_END();
+}
+
+// Issue #24: a zero on the diagonal of the bidiagonal matrix gave a wrong
+// result, or an endless loop if it was the last one
+void test_svd_zero_on_diagonal(void) {
+    TEST_BEGIN("mat_svd zeros on the diagonal");
+    size_t sizes[][2] = {{20, 20}, {30, 25}, {25, 30}};
+    for (size_t t = 0; t < 3; t++) {
+        size_t m = sizes[t][0], n = sizes[t][1], k = m < n ? m : n;
+        Mat *A = mat_mat(m, n);
+        Vec *S = mat_vec(k);
+        // One zero in each position, then one in every third
+        for (size_t zero = 0; zero <= k; zero++) {
+            for (size_t i = 0; i < m; i++)
+                for (size_t j = 0; j < n; j++)
+                    MAT_SET(A, i, j, i == j ? 2 * (zero < k ? i != zero : i % 3 != 0) : j == i + 1);
+            CHECK(check_svd(A, S));
+        }
+        mat_free_mat(A);
+        mat_free_mat(S);
+    }
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_svd:\n");
 
@@ -355,6 +532,13 @@ int main(void) {
     test_svd_random_50x30();
     test_svd_random_30x50();
     test_svd_random_100x100();
+    test_svd_zero_matrix();
+    test_svd_working_precision();
+    test_svd_known_values();
+    test_svd_graded();
+    test_svd_tiny_equal_columns();
+    test_svd_scaled();
+    test_svd_zero_on_diagonal();
 
     TEST_SUMMARY();
 }
