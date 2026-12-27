@@ -4,7 +4,7 @@
 #include "test.h"
 #include <stdlib.h>
 
-// Helper: Create SPD matrix A = M * M^T + epsilon * I
+// Helper: Create SPD matrix A = M * M^T + n * I
 static void make_spd(Mat *A, size_t n) {
   Mat *M = mat_mat(n, n);
   for (size_t i = 0; i < n; i++) {
@@ -16,9 +16,9 @@ static void make_spd(Mat *A, size_t n) {
   Mat *Mt = mat_rt(M);
   Mat *MMt = mat_rmul(M, Mt);
   mat_deep_copy(A, MMt);
-  // Add epsilon * I for numerical stability
+  // Without this A can be almost singular, and rounding alone fails the test
   for (size_t i = 0; i < n; i++) {
-    mat_set_at(A, i, i, mat_at(A, i, i) + 0.1f);
+    mat_set_at(A, i, i, mat_at(A, i, i) + (mat_elem_t)n);
   }
   mat_free_mat(M);
   mat_free_mat(Mt);

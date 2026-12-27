@@ -949,7 +949,6 @@ static inline void mat_scratch_free_(void *ptr) { MAT_FREE(ptr); }
 #define mat__outer_avx2 mat__outer_scalar
 #define mat__gemv_avx2 mat__gemv_scalar
 #define mat__gemv_t_avx2 mat__gemv_t_scalar
-#define mat__gemm_avx2 mat__gemm_scalar
 #define mat__t_avx2 mat__t_scalar
 #define mat__sum_avx2 mat__sum_scalar
 #define mat__min_avx2 mat__min_scalar
@@ -2855,6 +2854,142 @@ mat__gemm_strided_neon_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 }
 #endif // MAT_HAS_ARM_NEON
 
+#ifdef MAT_HAS_AVX2
+#define MAT_GEMM_MR (2 * MAT_AVX2_WIDTH) // 16 rows for float, 8 for double
+#define MAT_GEMM_NR 6
+#define MAT_GEMM_KC 256
+#define MAT_GEMM_MC (8 * MAT_GEMM_MR) // 128 KB of packed A, fits in L2
+// Packing costs more than it saves for few columns or a rank 1 or 2 update
+#define MAT_GEMM_USE_PACKING(K, N) ((K) > 2 && (N) > 8)
+
+// Copies n rows or columns next to each other, `width` values per step of k
+// and zeros past n. The strides are the distance between them and between steps
+MAT_INTERNAL_STATIC void
+mat__gemm_pack_avx2_(mat_elem_t *out, const mat_elem_t *in, size_t stride,
+                     size_t k_stride, size_t n, size_t width, size_t k) {
+  for (size_t p = 0; p < k; p++, out += width, in += k_stride) {
+    if (stride == 1 && n >= width) {
+      memcpy(out, in, width * sizeof(mat_elem_t));
+      continue;
+    }
+    for (size_t q = 0; q < width; q++)
+      out[q] = q < n ? in[q * stride] : 0;
+  }
+}
+
+// C += alpha * A * B for one MR x NR tile. C stays in 12 of the 16 registers,
+// the other 4 hold two vectors of A and one value of B
+MAT_INTERNAL_STATIC void mat__gemm_tile_avx2_(mat_elem_t *C, size_t ldc,
+                                              mat_elem_t alpha,
+                                              const mat_elem_t *pa,
+                                              const mat_elem_t *pb, size_t k) {
+  MAT_AVX2_TYPE c00 = MAT_AVX2_DUP(0), c01 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE c10 = MAT_AVX2_DUP(0), c11 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE c20 = MAT_AVX2_DUP(0), c21 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE c30 = MAT_AVX2_DUP(0), c31 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE c40 = MAT_AVX2_DUP(0), c41 = MAT_AVX2_DUP(0);
+  MAT_AVX2_TYPE c50 = MAT_AVX2_DUP(0), c51 = MAT_AVX2_DUP(0);
+
+#define GEMM_FMA_COL(col, c0, c1)                                              \
+  do {                                                                         \
+    MAT_AVX2_TYPE b = MAT_AVX2_DUP(pb[col]);                                   \
+    c0 = MAT_AVX2_FMA(c0, a0, b);                                              \
+    c1 = MAT_AVX2_FMA(c1, a1, b);                                              \
+  } while (0)
+  for (size_t p = 0; p < k; p++) {
+    MAT_AVX2_TYPE a0 = MAT_AVX2_LOAD(pa);
+    MAT_AVX2_TYPE a1 = MAT_AVX2_LOAD(pa + MAT_AVX2_WIDTH);
+    GEMM_FMA_COL(0, c00, c01);
+    GEMM_FMA_COL(1, c10, c11);
+    GEMM_FMA_COL(2, c20, c21);
+    GEMM_FMA_COL(3, c30, c31);
+    GEMM_FMA_COL(4, c40, c41);
+    GEMM_FMA_COL(5, c50, c51);
+    pa += MAT_GEMM_MR;
+    pb += MAT_GEMM_NR;
+  }
+#undef GEMM_FMA_COL
+
+  MAT_AVX2_TYPE valpha = MAT_AVX2_DUP(alpha);
+#define GEMM_STORE_COL(col, c0, c1)                                            \
+  do {                                                                         \
+    mat_elem_t *Cj = &C[(col) * ldc];                                          \
+    MAT_AVX2_STORE(Cj, MAT_AVX2_FMA(MAT_AVX2_LOAD(Cj), c0, valpha));           \
+    Cj += MAT_AVX2_WIDTH;                                                      \
+    MAT_AVX2_STORE(Cj, MAT_AVX2_FMA(MAT_AVX2_LOAD(Cj), c1, valpha));           \
+  } while (0)
+  GEMM_STORE_COL(0, c00, c01);
+  GEMM_STORE_COL(1, c10, c11);
+  GEMM_STORE_COL(2, c20, c21);
+  GEMM_STORE_COL(3, c30, c31);
+  GEMM_STORE_COL(4, c40, c41);
+  GEMM_STORE_COL(5, c50, c51);
+#undef GEMM_STORE_COL
+}
+
+// Same strategy as the NEON version: block K, pack A and B, and keep a tile of
+// C in registers. The packed blocks have a fixed size and live on the stack,
+// because allocating them on every call is slow
+MAT_INTERNAL_STATIC void
+mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
+                        const mat_elem_t *A, size_t lda, mat_trans_t transA,
+                        const mat_elem_t *B, size_t ldb, mat_trans_t transB,
+                        size_t M, size_t K, size_t N, mat_elem_t beta) {
+  const size_t MR = MAT_GEMM_MR, NR = MAT_GEMM_NR;
+  const size_t KC = MAT_GEMM_KC, MC = MAT_GEMM_MC;
+
+  // Scale C by beta first
+  for (size_t j = 0; j < N; j++)
+    mat__scal_kernel(&C[j * ldc], beta, M);
+
+  // Aligned to a cache line, or half of the loads would cross two of them
+  mat_elem_t block[MAT_GEMM_MC * MAT_GEMM_KC + 64 / sizeof(mat_elem_t)];
+  mat_elem_t *packed_a =
+      (mat_elem_t *)(((uintptr_t)block + 63) & ~(uintptr_t)63);
+
+  for (size_t k0 = 0; k0 < K; k0 += KC) {
+    size_t kc = K - k0 < KC ? K - k0 : KC;
+
+    for (size_t i0 = 0; i0 < M; i0 += MC) {
+      size_t mc = M - i0 < MC ? M - i0 : MC;
+
+      const mat_elem_t *A0 = transA ? &A[i0 * lda + k0] : &A[k0 * lda + i0];
+      for (size_t i = 0; i < mc; i += MR) {
+        mat__gemm_pack_avx2_(&packed_a[i * kc], &A0[transA ? i * lda : i],
+                             transA ? lda : 1, transA ? 1 : lda, mc - i, MR,
+                             kc);
+      }
+
+#ifdef MAT_HAS_OPENMP
+#pragma omp parallel for schedule(static) if (M * N * K >= MAT_OMP_THRESHOLD)
+#endif
+      for (size_t j = 0; j < N; j += NR) {
+        mat_elem_t packed_b[MAT_GEMM_KC * MAT_GEMM_NR];
+        const mat_elem_t *Bj = transB ? &B[k0 * ldb + j] : &B[j * ldb + k0];
+        mat__gemm_pack_avx2_(packed_b, Bj, transB ? 1 : ldb, transB ? ldb : 1,
+                             N - j, NR, kc);
+
+        for (size_t i = 0; i < mc; i += MR) {
+          const mat_elem_t *pa = &packed_a[i * kc];
+          mat_elem_t *Cij = &C[j * ldc + i0 + i];
+          if (mc - i >= MR && N - j >= NR) {
+            mat__gemm_tile_avx2_(Cij, ldc, alpha, pa, packed_b, kc);
+            continue;
+          }
+          // The tile reaches past the edge of C, so add only the part inside
+          mat_elem_t tile[MAT_GEMM_MR * MAT_GEMM_NR] = {0};
+          mat__gemm_tile_avx2_(tile, MR, alpha, pa, packed_b, kc);
+          for (size_t jj = 0; jj < NR && j + jj < N; jj++) {
+            for (size_t ii = 0; ii < MR && i + ii < mc; ii++)
+              Cij[jj * ldc + ii] += tile[jj * MR + ii];
+          }
+        }
+      }
+    }
+  }
+}
+#endif // MAT_HAS_AVX2
+
 MAT_INTERNAL_STATIC void
 mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
                    const mat_elem_t *A, size_t lda, mat_trans_t transA,
@@ -2864,6 +2999,13 @@ mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
   mat__gemm_strided_neon_(C, ldc, alpha, A, lda, transA, B, ldb, transB,
                           M, K, N, beta);
 #else
+#ifdef MAT_HAS_AVX2
+  if (MAT_GEMM_USE_PACKING(K, N)) {
+    mat__gemm_strided_avx2_(C, ldc, alpha, A, lda, transA, B, ldb, transB,
+                            M, K, N, beta);
+    return;
+  }
+#endif
   // Scalar fallback: scale C by beta first
   for (size_t j = 0; j < N; j++)
     mat__scal_kernel(&C[j * ldc], beta, M);
@@ -2919,6 +3061,19 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
     }
   }
 }
+
+#ifdef MAT_HAS_AVX2
+MAT_INTERNAL_STATIC void mat__gemm_avx2(Mat *C, mat_elem_t alpha, const Mat *A,
+                                        const Mat *B, mat_elem_t beta) {
+  if (!MAT_GEMM_USE_PACKING(A->cols, B->cols)) {
+    mat__gemm_scalar(C, alpha, A, B, beta);
+    return;
+  }
+  mat__gemm_strided_avx2_(C->data, C->rows, alpha, A->data, A->rows,
+                          MAT_NO_TRANS, B->data, B->rows, MAT_NO_TRANS,
+                          A->rows, A->cols, B->cols, beta);
+}
+#endif
 
 MATDEF void mat_gemm(Mat *C, mat_elem_t alpha, const Mat *A, const Mat *B,
                      mat_elem_t beta) {
