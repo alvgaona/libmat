@@ -118,10 +118,6 @@ typedef struct {
 } MatArena;
 #endif
 
-// Define MAT_SCALAR_TILES to multiply matrices in 4x2 tiles where there is no
-// SIMD kernel. It is meant for chips with a float unit and no float SIMD, such
-// as the ESP32. It is slower where the compiler vectorizes the plain loops
-
 // Transpose flags for GEMM operations (BLAS-style)
 typedef enum {
   MAT_NO_TRANS = 0,  // Use matrix as-is
@@ -3004,7 +3000,10 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 }
 #endif // MAT_HAS_AVX2
 
-#ifdef MAT_SCALAR_TILES
+// Internal: 4x2 tiles for chips with a float unit and no float SIMD, such as the
+// ESP32. Only the tests turn them on so far. They are slower than the plain loops
+// where the compiler vectorizes those
+#ifdef MAT_HAS_SCALAR_TILES
 // C[0:4, 0:2] += alpha * op(A) * op(B), with the sums kept in registers.
 // rsa and csa are the distances between the rows and the columns of op(A)
 static inline void
@@ -3058,7 +3057,7 @@ mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
   // Scalar fallback: scale C by beta first
   for (size_t j = 0; j < N; j++)
     mat__scal_kernel(&C[j * ldc], beta, M);
-#ifdef MAT_SCALAR_TILES
+#ifdef MAT_HAS_SCALAR_TILES
   size_t rsa = transA ? lda : 1, csa = transA ? 1 : lda;
   size_t rsb = transB ? ldb : 1, csb = transB ? 1 : ldb;
   size_t tiled_rows = M / 4 * 4, tiled_cols = N / 2 * 2;
@@ -3096,7 +3095,7 @@ mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
       }
     }
   }
-#endif // MAT_SCALAR_TILES
+#endif // MAT_HAS_SCALAR_TILES
 #endif // MAT_HAS_ARM_NEON
 }
 
@@ -3124,7 +3123,7 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
   size_t K = A->cols;
   size_t N = B->cols;
 
-#ifdef MAT_SCALAR_TILES
+#ifdef MAT_HAS_SCALAR_TILES
   mat__gemm_strided_(C->data, M, alpha, A->data, M, MAT_NO_TRANS, B->data, K,
                      MAT_NO_TRANS, M, K, N, beta);
 #else
