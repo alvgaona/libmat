@@ -118,6 +118,10 @@ typedef struct {
 } MatArena;
 #endif
 
+// Define MAT_SCALAR_TILES to multiply matrices in 4x2 tiles where there is no
+// SIMD kernel. It is meant for chips with a float unit and no float SIMD, such
+// as the ESP32. It is slower where the compiler vectorizes the plain loops
+
 // Transpose flags for GEMM operations (BLAS-style)
 typedef enum {
   MAT_NO_TRANS = 0,  // Use matrix as-is
@@ -3000,6 +3004,41 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 }
 #endif // MAT_HAS_AVX2
 
+#ifdef MAT_SCALAR_TILES
+// C[0:4, 0:2] += alpha * op(A) * op(B), with the sums kept in registers.
+// rsa and csa are the distances between the rows and the columns of op(A)
+static inline void
+mat__gemm_tile_scalar_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
+                       const mat_elem_t *A, size_t rsa, size_t csa,
+                       const mat_elem_t *B, size_t rsb, size_t csb, size_t K) {
+  mat_elem_t c00 = 0, c10 = 0, c20 = 0, c30 = 0;
+  mat_elem_t c01 = 0, c11 = 0, c21 = 0, c31 = 0;
+
+  for (size_t k = 0; k < K; k++) {
+    mat_elem_t a0 = A[k * csa], a1 = A[k * csa + rsa];
+    mat_elem_t a2 = A[k * csa + 2 * rsa], a3 = A[k * csa + 3 * rsa];
+    mat_elem_t b0 = B[k * rsb], b1 = B[k * rsb + csb];
+    c00 += a0 * b0;
+    c10 += a1 * b0;
+    c20 += a2 * b0;
+    c30 += a3 * b0;
+    c01 += a0 * b1;
+    c11 += a1 * b1;
+    c21 += a2 * b1;
+    c31 += a3 * b1;
+  }
+
+  C[0] += alpha * c00;
+  C[1] += alpha * c10;
+  C[2] += alpha * c20;
+  C[3] += alpha * c30;
+  C[ldc] += alpha * c01;
+  C[ldc + 1] += alpha * c11;
+  C[ldc + 2] += alpha * c21;
+  C[ldc + 3] += alpha * c31;
+}
+#endif
+
 MAT_INTERNAL_STATIC void
 mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
                    const mat_elem_t *A, size_t lda, mat_trans_t transA,
@@ -3019,6 +3058,33 @@ mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
   // Scalar fallback: scale C by beta first
   for (size_t j = 0; j < N; j++)
     mat__scal_kernel(&C[j * ldc], beta, M);
+#ifdef MAT_SCALAR_TILES
+  size_t rsa = transA ? lda : 1, csa = transA ? 1 : lda;
+  size_t rsb = transB ? ldb : 1, csb = transB ? 1 : ldb;
+  size_t tiled_rows = M / 4 * 4, tiled_cols = N / 2 * 2;
+
+  for (size_t j = 0; j < tiled_cols; j += 2) {
+    for (size_t i = 0; i < tiled_rows; i += 4) {
+      // The constant 1 lets the compiler use fixed offsets for the rows
+      if (transA)
+        mat__gemm_tile_scalar_(&C[j * ldc + i], ldc, alpha, &A[i * lda], lda, 1,
+                               &B[j * csb], rsb, csb, K);
+      else
+        mat__gemm_tile_scalar_(&C[j * ldc + i], ldc, alpha, &A[i], 1, lda,
+                               &B[j * csb], rsb, csb, K);
+    }
+  }
+
+  // The rows and the column that don't fill a tile
+  for (size_t j = 0; j < N; j++) {
+    for (size_t i = j < tiled_cols ? tiled_rows : 0; i < M; i++) {
+      mat_elem_t sum = 0;
+      for (size_t k = 0; k < K; k++)
+        sum += A[i * rsa + k * csa] * B[k * rsb + j * csb];
+      C[j * ldc + i] += alpha * sum;
+    }
+  }
+#else
   // C[:,j] += alpha * sum_k op(A)[:,k] * op(B)[k,j]
   for (size_t j = 0; j < N; j++) {
     for (size_t k = 0; k < K; k++) {
@@ -3030,7 +3096,8 @@ mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
       }
     }
   }
-#endif
+#endif // MAT_SCALAR_TILES
+#endif // MAT_HAS_ARM_NEON
 }
 
 // C = alpha * A * B + beta * C (BLAS Level-3: gemm)
@@ -3057,6 +3124,10 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
   size_t K = A->cols;
   size_t N = B->cols;
 
+#ifdef MAT_SCALAR_TILES
+  mat__gemm_strided_(C->data, M, alpha, A->data, M, MAT_NO_TRANS, B->data, K,
+                     MAT_NO_TRANS, M, K, N, beta);
+#else
   // Scale C by beta first
   mat__scal_kernel(C->data, beta, M * N);
 
@@ -3070,6 +3141,7 @@ MAT_INTERNAL_STATIC void mat__gemm_scalar(Mat *C, mat_elem_t alpha,
                        &A->data[k * M], M);
     }
   }
+#endif
 }
 
 #ifdef MAT_HAS_AVX2
