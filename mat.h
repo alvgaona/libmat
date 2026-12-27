@@ -2933,18 +2933,23 @@ MAT_INTERNAL_STATIC void mat__gemm_tile_avx2_(mat_elem_t *C, size_t ldc,
 
 // Same strategy as the NEON version: block K, pack A and B, and keep a tile of
 // C in registers. The packed blocks have a fixed size and live on the stack,
-// because allocating them on every call is slow
-MAT_INTERNAL_STATIC void
+// because allocating them on every call is slow. If `lower` is set, only the
+// lower triangle of C is computed. Not inlined, or callers would set up the
+// packed block even when they don't use it
+MAT_INTERNAL_STATIC __attribute__((noinline)) void
 mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
                         const mat_elem_t *A, size_t lda, mat_trans_t transA,
                         const mat_elem_t *B, size_t ldb, mat_trans_t transB,
-                        size_t M, size_t K, size_t N, mat_elem_t beta) {
+                        size_t M, size_t K, size_t N, mat_elem_t beta,
+                        bool lower) {
   const size_t MR = MAT_GEMM_MR, NR = MAT_GEMM_NR;
   const size_t KC = MAT_GEMM_KC, MC = MAT_GEMM_MC;
 
   // Scale C by beta first
-  for (size_t j = 0; j < N; j++)
-    mat__scal_kernel(&C[j * ldc], beta, M);
+  for (size_t j = 0; j < N && beta != 1; j++) {
+    size_t top = lower ? j : 0;
+    mat__scal_kernel(&C[j * ldc + top], beta, M - top);
+  }
 
   // Aligned to a cache line, or half of the loads would cross two of them
   mat_elem_t block[MAT_GEMM_MC * MAT_GEMM_KC + 64 / sizeof(mat_elem_t)];
@@ -2956,6 +2961,7 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 
     for (size_t i0 = 0; i0 < M; i0 += MC) {
       size_t mc = M - i0 < MC ? M - i0 : MC;
+      size_t n_end = lower && i0 + mc < N ? i0 + mc : N;
 
       const mat_elem_t *A0 = transA ? &A[i0 * lda + k0] : &A[k0 * lda + i0];
       for (size_t i = 0; i < mc; i += MR) {
@@ -2967,16 +2973,19 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 #ifdef MAT_HAS_OPENMP
 #pragma omp parallel for schedule(static) if (M * N * K >= MAT_OMP_THRESHOLD)
 #endif
-      for (size_t j = 0; j < N; j += NR) {
+      for (size_t j = 0; j < n_end; j += NR) {
         mat_elem_t packed_b[MAT_GEMM_KC * MAT_GEMM_NR];
         const mat_elem_t *Bj = transB ? &B[k0 * ldb + j] : &B[j * ldb + k0];
         mat__gemm_pack_avx2_(packed_b, Bj, transB ? 1 : ldb, transB ? ldb : 1,
                              N - j, NR, kc);
 
         for (size_t i = 0; i < mc; i += MR) {
+          size_t row = i0 + i;
+          if (lower && row + MR <= j)
+            continue;
           const mat_elem_t *pa = &packed_a[i * kc];
-          mat_elem_t *Cij = &C[j * ldc + i0 + i];
-          if (mc - i >= MR && N - j >= NR) {
+          mat_elem_t *Cij = &C[j * ldc + row];
+          if (mc - i >= MR && N - j >= NR && (!lower || row + 1 >= j + NR)) {
             mat__gemm_tile_avx2_(Cij, ldc, alpha, pa, packed_b, kc);
             continue;
           }
@@ -2984,7 +2993,8 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
           mat_elem_t tile[MAT_GEMM_MR * MAT_GEMM_NR] = {0};
           mat__gemm_tile_avx2_(tile, MR, alpha, pa, packed_b, kc);
           for (size_t jj = 0; jj < NR && j + jj < N; jj++) {
-            for (size_t ii = 0; ii < MR && i + ii < mc; ii++)
+            size_t ii = lower && j + jj > row ? j + jj - row : 0;
+            for (; ii < MR && i + ii < mc; ii++)
               Cij[jj * ldc + ii] += tile[jj * MR + ii];
           }
         }
@@ -3006,7 +3016,7 @@ mat__gemm_strided_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 #ifdef MAT_HAS_AVX2
   if (MAT_GEMM_USE_PACKING(K, N)) {
     mat__gemm_strided_avx2_(C, ldc, alpha, A, lda, transA, B, ldb, transB,
-                            M, K, N, beta);
+                            M, K, N, beta, false);
     return;
   }
 #endif
@@ -3075,7 +3085,7 @@ MAT_INTERNAL_STATIC void mat__gemm_avx2(Mat *C, mat_elem_t alpha, const Mat *A,
   }
   mat__gemm_strided_avx2_(C->data, C->rows, alpha, A->data, A->rows,
                           MAT_NO_TRANS, B->data, B->rows, MAT_NO_TRANS,
-                          A->rows, A->cols, B->cols, beta);
+                          A->rows, A->cols, B->cols, beta, false);
 }
 #endif
 
@@ -5165,7 +5175,11 @@ MATDEF int mat_solve_spd(Vec *x, const Mat *A, const Vec *b) {
 
 /* Cholesky Decomposition */
 
+#ifdef MAT_HAS_AVX2
+#define MAT_CHOL_BLOCK_SIZE 16 // must be a power of two
+#else
 #define MAT_CHOL_BLOCK_SIZE 32
+#endif
 
 // Lower-triangular GEMM: C[lower] += alpha * A * B^T[lower]
 // Only computes and updates the lower triangle of C
@@ -6234,16 +6248,17 @@ MAT_INTERNAL_STATIC int mat__chol_unblocked_(mat_elem_t *M, size_t n,
   return 0;
 }
 
-// Unblocked AXPY-based Cholesky factorization
-MAT_INTERNAL_STATIC int mat__chol_unblocked_axpy_(mat_elem_t *M, size_t n,
-                                                   size_t ldm) {
+// Unblocked AXPY-based Cholesky factorization of the first n columns of M.
+// With more rows than columns it also solves for the rows below
+MAT_INTERNAL_STATIC int mat__chol_unblocked_axpy_(mat_elem_t *M, size_t rows,
+                                                   size_t n, size_t ldm) {
   for (size_t j = 0; j < n; j++) {
     mat_elem_t *colj = &M[j * ldm];
 
-    // Update column j using previous columns: colj[j:n] -= ljk * colk[j:n]
+    // Update column j using previous columns: colj[j:] -= ljk * colk[j:]
     for (size_t k = 0; k < j; k++) {
       mat_elem_t ljk = M[k * ldm + j];
-      mat__axpy_kernel(&colj[j], -ljk, &M[k * ldm + j], n - j);
+      mat__axpy_kernel(&colj[j], -ljk, &M[k * ldm + j], rows - j);
     }
 
     if (colj[j] <= 0) {
@@ -6252,8 +6267,8 @@ MAT_INTERNAL_STATIC int mat__chol_unblocked_axpy_(mat_elem_t *M, size_t n,
     mat_elem_t ljj = MAT_SQRT(colj[j]);
     colj[j] = ljj;
 
-    // Scale: colj[j+1:n] *= 1/ljj
-    mat__scal_kernel(&colj[j + 1], 1.0f / ljj, n - j - 1);
+    // Scale: colj[j+1:] *= 1/ljj
+    mat__scal_kernel(&colj[j + 1], 1.0f / ljj, rows - j - 1);
   }
   return 0;
 }
@@ -6269,7 +6284,8 @@ MAT_INTERNAL_STATIC int mat__chol_blocked_(mat_elem_t *M, size_t n,
     size_t block_k = k_end - kb;
 
     // 1. Panel factorization: unblocked Cholesky on diagonal block L11
-    int result = mat__chol_unblocked_axpy_(&M[kb * ldm + kb], block_k, ldm);
+    int result =
+        mat__chol_unblocked_axpy_(&M[kb * ldm + kb], block_k, block_k, ldm);
     if (result != 0) {
       return -1;
     }
@@ -6297,6 +6313,30 @@ MAT_INTERNAL_STATIC int mat__chol_blocked_(mat_elem_t *M, size_t n,
       mat__syrk_lower_(&M[k_end * ldm + k_end], ldm, -1,
                       &M[kb * ldm + k_end], ldm,
                       trail_m, block_k, 1);
+    }
+  }
+  return 0;
+}
+#endif
+
+#ifdef MAT_HAS_AVX2
+// Factors a block of full-height columns, then uses the k columns before `end`
+// to update the k after it. k is the largest power of two that divides `end`,
+// so the updates are those of a recursive Cholesky and most of them are large
+MAT_INTERNAL_STATIC int mat__chol_blocked_avx2_(mat_elem_t *M, size_t n,
+                                                size_t ldm) {
+  for (size_t kb = 0; kb < n; kb += MAT_CHOL_BLOCK_SIZE) {
+    size_t end = kb + MAT_CHOL_BLOCK_SIZE < n ? kb + MAT_CHOL_BLOCK_SIZE : n;
+    if (mat__chol_unblocked_axpy_(&M[kb * ldm + kb], n - kb, end - kb, ldm)) {
+      return -1;
+    }
+    if (end < n) {
+      size_t k = end & (~end + 1);
+      size_t rest = n - end;
+      const mat_elem_t *L21 = &M[(end - k) * ldm + end];
+      mat__gemm_strided_avx2_(&M[end * ldm + end], ldm, -1, L21, ldm,
+                              MAT_NO_TRANS, L21, ldm, MAT_TRANS, rest, k,
+                              k < rest ? k : rest, 1, true);
     }
   }
   return 0;
@@ -6361,11 +6401,16 @@ MATDEF int mat_chol(const Mat *A, Mat *L) {
 #ifdef MAT_HAS_ARM_NEON
   mat_elem_t *Ldata = L->data;
   if (n < MAT_CHOL_BLOCK_SIZE) {
-    return mat__chol_unblocked_axpy_(Ldata, n, n);
+    return mat__chol_unblocked_axpy_(Ldata, n, n, n);
   } else {
     return mat__chol_blocked_(Ldata, n, n);
   }
 #else
+#ifdef MAT_HAS_AVX2
+  if (n > 20) { // below this, packing costs more than it saves
+    return mat__chol_blocked_avx2_(L->data, n, n);
+  }
+#endif
   return mat__chol_scalar_generic_(L);
 #endif
 }
