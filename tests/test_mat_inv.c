@@ -81,19 +81,22 @@ static void test_inv_identity(void) {
     TEST_END();
 }
 
-static void test_inv_random(size_t n, const char *name) {
+// The large entry of row i is in column i + shift, so any shift but 0 needs row
+// swaps
+static void test_inv_random(size_t n, size_t shift, const char *name) {
     TEST_BEGIN(name);
 
     Mat *A = mat_mat(n, n);
-    // Make diagonally dominant to ensure invertibility
+    // One entry dominates each row to ensure invertibility
     for (size_t i = 0; i < n; i++) {
+        size_t large = (i + shift) % n;
         mat_elem_t row_sum = 0;
         for (size_t j = 0; j < n; j++) {
             mat_elem_t val = (mat_elem_t)(rand() % 100) / 10.0f - 5.0f;
             mat_set_at(A, i, j, val);
-            if (i != j) row_sum += MAT_FABS(val);
+            if (j != large) row_sum += MAT_FABS(val);
         }
-        mat_set_at(A, i, i, row_sum + 1.0f);
+        mat_set_at(A, i, large, row_sum + 1.0f);
     }
 
     Mat *Ainv = mat_mat(n, n);
@@ -124,9 +127,12 @@ int main(void) {
     test_inv_2x2();
     test_inv_3x3();
     test_inv_identity();
-    test_inv_random(10, "inv_random_10x10");
-    test_inv_random(50, "inv_random_50x50");
-    test_inv_random(100, "inv_random_100x100");
+    test_inv_random(10, 0, "inv_random_10x10");
+    test_inv_random(50, 0, "inv_random_50x50");
+    test_inv_random(100, 0, "inv_random_100x100");
+    test_inv_random(3, 1, "inv_row_swaps_3x3");
+    test_inv_random(10, 3, "inv_row_swaps_10x10");
+    test_inv_random(100, 7, "inv_row_swaps_100x100");
 
     TEST_SUMMARY();
 }
