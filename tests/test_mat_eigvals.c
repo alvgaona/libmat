@@ -75,8 +75,8 @@ void test_eigvals_2x2_close(void) {
     TEST_BEGIN("mat_eigvals 2x2 close eigenvalues");
     // [[1,2e-4],[5e-5,1]] has eigenvalues 1.0001, 0.9999
     Mat *A = mat_from(2, 2, (mat_elem_t[]){
-        1, 5e-5f,
-        2e-4f, 1
+        1, 2e-4f,
+        5e-5f, 1
     });
     Vec *eig = mat_vec(2);
 
@@ -580,6 +580,36 @@ void test_eigen_sym_2x2_close(void) {
     TEST_END();
 }
 
+void test_eigen_sym_2x2_vectors(void) {
+    TEST_BEGIN("mat_eigen_sym 2x2 eigenvectors");
+    // x, y is the unit eigenvector for the larger eigenvalue, the other one is perpendicular.
+    // In the first case both eigenvalues round to 1000 in single precision.
+    struct { mat_elem_t a, b, d, x, y; } cases[] = {
+        {1000, 1e-5f, 1000, 0.70710678f, 0.70710678f},
+        {2, 1e-4f, 1, 1, 1e-4f},
+        {1, 1e-4f, 2, 1e-4f, 1},
+    };
+    Mat *V = mat_mat(2, 2);
+    Vec *eig = mat_vec(2);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        mat_elem_t b = cases[i].b, x = cases[i].x, y = cases[i].y;
+        Mat *A = mat_from(2, 2, (mat_elem_t[]){
+            cases[i].a, b,
+            b, cases[i].d
+        });
+
+        mat_eigen_sym(V, eig, A);
+
+        CHECK_FLOAT_EQ_TOL(MAT_AT(V, 0, 0) * x + MAT_AT(V, 1, 0) * y, 0.0f, 1e-6f);
+        CHECK_FLOAT_EQ_TOL(MAT_AT(V, 0, 1) * y - MAT_AT(V, 1, 1) * x, 0.0f, 1e-6f);
+        mat_free_mat(A);
+    }
+
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigen_sym_3x3(void) {
     TEST_BEGIN("mat_eigen_sym 3x3");
     // [[3,1,1],[1,3,1],[1,1,3]] has eigenvalues 2, 2, 5
@@ -899,6 +929,39 @@ void test_eigen_2x2_close(void) {
     TEST_END();
 }
 
+void test_eigen_2x2_vectors(void) {
+    TEST_BEGIN("mat_eigen 2x2 eigenvectors");
+    // v is the unit eigenvector for the larger eigenvalue, then for the smaller one.
+    // In the first two cases both eigenvalues round to 1000 in single precision.
+    // The last matrix only has one eigenvector.
+    struct { mat_elem_t A[4], v[2][2]; } cases[] = {
+        {{1000, 1e-5f, 1e-5f, 1000}, {{0.70710678f, 0.70710678f}, {-0.70710678f, 0.70710678f}}},
+        {{1000, 1e-5f, 9e-7f, 1000}, {{0.95782629f, 0.28734789f}, {-0.95782629f, 0.28734789f}}},
+        {{2, 1e-4f, 1e-4f, 1}, {{1, 1e-4f}, {-1e-4f, 1}}},
+        {{1, 1e-4f, 1e-4f, 2}, {{1e-4f, 1}, {-1, 1e-4f}}},
+        {{2, 1, 0, 1}, {{1, 0}, {-0.70710678f, 0.70710678f}}},
+        {{1, 1, 0, 1}, {{1, 0}, {1, 0}}},
+    };
+    Mat *V = mat_mat(2, 2);
+    Vec *eig = mat_vec(2);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Mat *A = mat_from(2, 2, cases[i].A);
+
+        mat_eigen(V, eig, A);
+
+        // Parallel vectors have a zero cross product
+        for (size_t j = 0; j < 2; j++) {
+            mat_elem_t *v = cases[i].v[j];
+            CHECK_FLOAT_EQ_TOL(MAT_AT(V, 0, j) * v[1] - MAT_AT(V, 1, j) * v[0], 0.0f, 1e-6f);
+        }
+        mat_free_mat(A);
+    }
+
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigen_3x3_identity(void) {
     TEST_BEGIN("mat_eigen 3x3 identity");
     Mat *A = mat_mat(3, 3);
@@ -1069,6 +1132,7 @@ int main(void) {
     test_eigen_sym_1x1();
     test_eigen_sym_2x2();
     test_eigen_sym_2x2_close();
+    test_eigen_sym_2x2_vectors();
     test_eigen_sym_3x3();
     test_eigen_sym_identity();
     test_eigen_sym_diagonal();
@@ -1082,6 +1146,7 @@ int main(void) {
     test_eigen_2x2_diagonal();
     test_eigen_2x2_nonsym();
     test_eigen_2x2_close();
+    test_eigen_2x2_vectors();
     test_eigen_3x3_identity();
     test_eigen_decomposition_real();
     test_eigen_eigenvalues_match();

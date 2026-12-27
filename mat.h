@@ -8021,6 +8021,19 @@ MAT_INTERNAL_STATIC void mat__apply_householder_3x3_(
   }
 }
 
+// For [[a, b], [c, d]] with real eigenvalues, compute x1 = lambda1 - d and
+// x2 = lambda2 - d from diff = a - d and bc = b * c, where lambda1 >= lambda2.
+// Subtracting d from a rounded eigenvalue would lose close eigenvalues.
+MAT_INTERNAL_STATIC void mat__eig_2x2_diffs_(mat_elem_t diff, mat_elem_t bc,
+                                              mat_elem_t sqrt_disc,
+                                              mat_elem_t *x1, mat_elem_t *x2) {
+  *x1 = (diff + sqrt_disc) / 2;
+  *x2 = (diff - sqrt_disc) / 2;
+  // One of them cancels unless diff is 0, so get it from x1 * x2 = -bc
+  if (diff > 0) *x2 = -bc / *x1;
+  if (diff < 0) *x1 = -bc / *x2;
+}
+
 // Compute eigenvalues of a 2x2 block [[a, b], [c, d]]
 // Returns real parts in sr[0], sr[1] and imaginary parts in si[0], si[1]
 MAT_INTERNAL_STATIC void mat__eig_2x2_(mat_elem_t a, mat_elem_t b,
@@ -9091,15 +9104,16 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
 
     // Compute eigenvectors (column 0 for small eigenvalue, column 1 for large)
     if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
+      mat_elem_t v1_x, v2_x;
+      mat__eig_2x2_diffs_(a - d, b * b, sqrt_disc, &v2_x, &v1_x);
+
       // Eigenvector for lambda_small
-      mat_elem_t v1_x = lambda_small - d;
       mat_elem_t v1_y = b;
       mat_elem_t norm1 = MAT_SQRT(v1_x * v1_x + v1_y * v1_y);
       MAT_SET(V, 0, 0, v1_x / norm1);
       MAT_SET(V, 1, 0, v1_y / norm1);
 
       // Eigenvector for lambda_large
-      mat_elem_t v2_x = lambda_large - d;
       mat_elem_t v2_y = b;
       mat_elem_t norm2 = MAT_SQRT(v2_x * v2_x + v2_y * v2_y);
       MAT_SET(V, 0, 1, v2_x / norm2);
@@ -9289,20 +9303,23 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
 
       // Eigenvectors: (A - λI) * v = 0
       // For λ1: if c != 0, v = [λ1 - d, c], else v = [b, λ1 - a] or [1, 0]
+      mat_elem_t x1, x2;
       if (MAT_FABS(c) > MAT_DEFAULT_EPSILON) {
-        mat_elem_t norm1 = MAT_SQRT((lambda1 - d) * (lambda1 - d) + c * c);
-        MAT_SET(V, 0, 0, (lambda1 - d) / norm1);
+        mat__eig_2x2_diffs_(a - d, b * c, sqrt_disc, &x1, &x2);
+        mat_elem_t norm1 = MAT_SQRT(x1 * x1 + c * c);
+        MAT_SET(V, 0, 0, x1 / norm1);
         MAT_SET(V, 1, 0, c / norm1);
-        mat_elem_t norm2 = MAT_SQRT((lambda2 - d) * (lambda2 - d) + c * c);
-        MAT_SET(V, 0, 1, (lambda2 - d) / norm2);
+        mat_elem_t norm2 = MAT_SQRT(x2 * x2 + c * c);
+        MAT_SET(V, 0, 1, x2 / norm2);
         MAT_SET(V, 1, 1, c / norm2);
       } else if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
-        mat_elem_t norm1 = MAT_SQRT(b * b + (lambda1 - a) * (lambda1 - a));
+        mat__eig_2x2_diffs_(d - a, b * c, sqrt_disc, &x1, &x2);
+        mat_elem_t norm1 = MAT_SQRT(b * b + x1 * x1);
         MAT_SET(V, 0, 0, b / norm1);
-        MAT_SET(V, 1, 0, (lambda1 - a) / norm1);
-        mat_elem_t norm2 = MAT_SQRT(b * b + (lambda2 - a) * (lambda2 - a));
+        MAT_SET(V, 1, 0, x1 / norm1);
+        mat_elem_t norm2 = MAT_SQRT(b * b + x2 * x2);
         MAT_SET(V, 0, 1, b / norm2);
-        MAT_SET(V, 1, 1, (lambda2 - a) / norm2);
+        MAT_SET(V, 1, 1, x2 / norm2);
       } else {
         // Diagonal matrix
         MAT_SET(V, 0, 0, 1.0);
