@@ -9183,11 +9183,14 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
         MAT_SET(V, 0, 1, b / norm2);
         MAT_SET(V, 1, 1, x2 / norm2);
       } else {
-        // Diagonal matrix
-        MAT_SET(V, 0, 0, 1.0);
-        MAT_SET(V, 1, 0, 0.0);
-        MAT_SET(V, 0, 1, 0.0);
-        MAT_SET(V, 1, 1, 1.0);
+        // Diagonal matrix: λ1 is the larger of a and d
+        if (a >= d) {
+          MAT_SET(V, 0, 0, 1); MAT_SET(V, 1, 0, 0);
+          MAT_SET(V, 0, 1, 0); MAT_SET(V, 1, 1, 1);
+        } else {
+          MAT_SET(V, 0, 0, 0); MAT_SET(V, 1, 0, 1);
+          MAT_SET(V, 0, 1, 1); MAT_SET(V, 1, 1, 0);
+        }
       }
     } else {
       // Complex conjugate eigenvalues

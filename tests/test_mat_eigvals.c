@@ -864,6 +864,31 @@ void test_eigen_2x2_diagonal(void) {
     TEST_END();
 }
 
+void test_eigen_2x2_diagonal_ascending(void) {
+    TEST_BEGIN("mat_eigen 2x2 diagonal, smaller entry first");
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        1, 0,
+        0, 2
+    });
+    Mat *V = mat_mat(2, 2);
+    Vec *eig = mat_vec(2);
+
+    mat_eigen(V, eig, A);
+
+    // Each eigenvector is a unit vector that A scales by its own eigenvalue
+    for (size_t j = 0; j < 2; j++) {
+        mat_elem_t x = MAT_AT(V, 0, j), y = MAT_AT(V, 1, j);
+        CHECK_FLOAT_EQ_TOL(x * x + y * y, 1.0f, 1e-6f);
+        CHECK_FLOAT_EQ_TOL(1 * x, eig->data[j] * x, 1e-6f);
+        CHECK_FLOAT_EQ_TOL(2 * y, eig->data[j] * y, 1e-6f);
+    }
+
+    mat_free_mat(A);
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigen_2x2_nonsym(void) {
     TEST_BEGIN("mat_eigen 2x2 non-symmetric");
     // [[4, 1], [2, 3]] has eigenvalues 5 and 2
@@ -1144,6 +1169,7 @@ int main(void) {
 
     test_eigen_1x1();
     test_eigen_2x2_diagonal();
+    test_eigen_2x2_diagonal_ascending();
     test_eigen_2x2_nonsym();
     test_eigen_2x2_close();
     test_eigen_2x2_vectors();
