@@ -121,6 +121,25 @@ static void test_inv_random(size_t n, size_t shift, const char *name) {
     TEST_END();
 }
 
+static void test_inv_in_place(void) {
+    TEST_BEGIN("inv_in_place");
+
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+        0, 1, 0,
+        0, 0, 1,
+        1, 0, 0
+    });
+    Mat *At = mat_rt(A);
+
+    mat_inv(A, A);
+    CHECK(mat_equals(A, At));
+
+    mat_free_mat(A);
+    mat_free_mat(At);
+
+    TEST_END();
+}
+
 int main(void) {
     srand(42);
 
@@ -132,7 +151,9 @@ int main(void) {
     test_inv_random(100, 0, "inv_random_100x100");
     test_inv_random(3, 1, "inv_row_swaps_3x3");
     test_inv_random(10, 3, "inv_row_swaps_10x10");
+    test_inv_random(64, 5, "inv_row_swaps_64x64");
     test_inv_random(100, 7, "inv_row_swaps_100x100");
+    test_inv_in_place();
 
     TEST_SUMMARY();
 }
