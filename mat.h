@@ -25,6 +25,19 @@
 #include <immintrin.h>
 #endif
 
+// ESP32 and ESP32-S3, but not the ESP32-S2, which has no float unit.
+// Define MAT_PLATFORM_ESP32 yourself only if this doesn't detect the chip
+#if !defined(MAT_PLATFORM_ESP32) && defined(__XTENSA__) &&                     \
+    !defined(__XTENSA_SOFT_FLOAT__)
+#define MAT_PLATFORM_ESP32
+#endif
+
+// 4x2 tiles for chips with a float unit and no float SIMD. They are slower than
+// the plain loops where the compiler vectorizes those
+#if defined(MAT_PLATFORM_ESP32) && !defined(MAT_DOUBLE_PRECISION)
+#define MAT_HAS_SCALAR_TILES
+#endif
+
 // Architecture indicator macro - shows which SIMD backend is active
 // Usage: printf("libmat using: %s\n", MAT_ARCH);
 #if defined(MAT_HAS_ARM_NEON)
@@ -3000,9 +3013,6 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 }
 #endif // MAT_HAS_AVX2
 
-// Internal: 4x2 tiles for chips with a float unit and no float SIMD, such as the
-// ESP32. Only the tests turn them on so far. They are slower than the plain loops
-// where the compiler vectorizes those
 #ifdef MAT_HAS_SCALAR_TILES
 // C[0:4, 0:2] += alpha * op(A) * op(B), with the sums kept in registers.
 // rsa and csa are the distances between the rows and the columns of op(A)
