@@ -1067,6 +1067,102 @@ void test_eigen_decomposition_real(void) {
     TEST_END();
 }
 
+// Sum of all errors in A*v = λ*v and |v| = 1 over the eigenvectors of A.
+// Equal neighbours in eig are a complex pair, with v = p ± i*q. mat_eigen doesn't
+// return its imaginary part, so take the one that fits best.
+static mat_elem_t eigen_error(const Mat *A) {
+    size_t n = A->rows;
+    Mat *V = mat_mat(n, n);
+    Mat *AV = mat_mat(n, n);
+    Vec *eig = mat_vec(n);
+    mat_eigen(V, eig, A);
+    mat_mul(AV, A, V);
+
+    mat_elem_t error = 0;
+    for (size_t j = 0; j < n; j++) {
+        int pair = j + 1 < n && eig->data[j] == eig->data[j + 1];
+        mat_elem_t norm = 0, im = 0;
+        for (size_t i = 0; i < n; i++) {
+            mat_elem_t p = MAT_AT(V, i, j), q = pair ? MAT_AT(V, i, j + 1) : 0;
+            norm += p * p + q * q;
+            if (pair) im += MAT_AT(AV, i, j + 1) * p - MAT_AT(AV, i, j) * q;
+        }
+        im /= norm;
+        error += MAT_FABS(norm - 1);
+        for (size_t i = 0; i < n; i++) {
+            mat_elem_t p = MAT_AT(V, i, j), q = pair ? MAT_AT(V, i, j + 1) : 0;
+            error += MAT_FABS(MAT_AT(AV, i, j) - eig->data[j] * p + im * q);
+            if (pair) error += MAT_FABS(MAT_AT(AV, i, j + 1) - eig->data[j] * q - im * p);
+        }
+        j += pair;
+    }
+
+    mat_free_mat(V);
+    mat_free_mat(AV);
+    mat_free_mat(eig);
+    return error;
+}
+
+void test_eigen_real_block(void) {
+    TEST_BEGIN("mat_eigen 3x3 with a 2x2 block and real eigenvalues");
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+        5, 0, 0,
+        0, 2, 1,
+        0, 1, 2
+    });
+    CHECK(eigen_error(A) < 1e-5f);
+    mat_free_mat(A);
+    TEST_END();
+}
+
+void test_eigen_random(void) {
+    TEST_BEGIN("mat_eigen A*V = V*D for random matrices, real and complex");
+    srand(246);
+    for (size_t n = 3; n <= 20; n++) {
+        Mat *A = mat_mat(n, n);
+        for (int symmetric = 0; symmetric < 2; symmetric++) {
+            for (size_t i = 0; i < n; i++) {
+                for (size_t j = 0; j < n; j++) {
+                    mat_elem_t v = (mat_elem_t)rand() / RAND_MAX * 2 - 1;
+                    MAT_SET(A, i, j, v);
+                    if (symmetric) MAT_SET(A, j, i, v);
+                }
+            }
+            CHECK(eigen_error(A) < 1e-2f);
+        }
+        mat_free_mat(A);
+    }
+    TEST_END();
+}
+
+void test_eigen_jordan_block(void) {
+    TEST_BEGIN("mat_eigen with only one eigenvector");
+    // The entries overflow in single precision during the solve unless they are scaled
+    size_t n = 8;
+    Mat *A = mat_mat(n, n);
+    Mat *V = mat_mat(n, n);
+    Vec *eig = mat_vec(n);
+    for (size_t i = 0; i < n; i++) {
+        MAT_SET(A, i, i, 2);
+        if (i + 1 < n) MAT_SET(A, i, i + 1, 1);
+    }
+
+    mat_eigen(V, eig, A);
+
+    for (size_t j = 0; j < n; j++) {
+        CHECK_FLOAT_EQ_TOL(eig->data[j], 2.0f, 1e-6f);
+        CHECK_FLOAT_EQ_TOL(MAT_FABS(MAT_AT(V, 0, j)), 1.0f, 1e-5f);
+        for (size_t i = 1; i < n; i++) {
+            CHECK_FLOAT_EQ_TOL(MAT_AT(V, i, j), 0.0f, 1e-5f);
+        }
+    }
+
+    mat_free_mat(A);
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigen_eigenvalues_match(void) {
     TEST_BEGIN("mat_eigen eigenvalues match mat_eigvals");
     size_t n = 8;
@@ -1175,6 +1271,9 @@ int main(void) {
     test_eigen_2x2_vectors();
     test_eigen_3x3_identity();
     test_eigen_decomposition_real();
+    test_eigen_real_block();
+    test_eigen_random();
+    test_eigen_jordan_block();
     test_eigen_eigenvalues_match();
     test_eigen_2x2_complex();
 
