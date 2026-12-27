@@ -1,7 +1,6 @@
 ---
 name: Bug report
 about: Wrong results, crashes, hangs or build errors
-labels: bug
 ---
 
 <!--
