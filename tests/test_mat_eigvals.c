@@ -254,6 +254,169 @@ void test_eigvals_non_symmetric(void) {
     TEST_END();
 }
 
+void test_eigvals_stuck_shift(void) {
+    TEST_BEGIN("mat_eigvals when the usual shift makes no progress");
+    // Eigenvalues -1 and -1 ± sqrt(2)
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+        -1, 1, 0,
+        1, -1, -1,
+        0, -1, -1
+    });
+    Vec *eig = mat_vec(3);
+
+    mat_eigvals(eig, A);
+    sort_desc(eig->data, 3);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 0.41421356f, 1e-5f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], -1.0f, 1e-5f);
+    CHECK_FLOAT_EQ_TOL(eig->data[2], -2.41421356f, 1e-5f);
+
+    mat_free_mat(A);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
+void test_eigvals_zero_diagonal(void) {
+    TEST_BEGIN("mat_eigvals with zeros next to each other on the diagonal");
+    // Eigenvalues 0 and (-1 ± sqrt(5)) / 2
+    Mat *A = mat_from(3, 3, (mat_elem_t[]){
+        0, 0, -1,
+        0, 0, -1,
+        0, -1, -1
+    });
+    Vec *eig = mat_vec(3);
+
+    mat_eigvals(eig, A);
+    sort_desc(eig->data, 3);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 0.61803399f, 1e-5f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1], 0.0f, 1e-5f);
+    CHECK_FLOAT_EQ_TOL(eig->data[2], -1.61803399f, 1e-5f);
+
+    mat_free_mat(A);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
+void test_eigvals_small_block(void) {
+    TEST_BEGIN("mat_eigvals with a block much smaller than the rest");
+    // The products of the entries of s * [2 1 0; 1 2 1; 0 1 2] are below MAT_DEFAULT_EPSILON
+    mat_elem_t s = MAT_SQRT(MAT_DEFAULT_EPSILON) / 10;
+    Mat *A = mat_from(4, 4, (mat_elem_t[]){
+        1, 0, 0, 0,
+        0, 2 * s, s, 0,
+        0, s, 2 * s, s,
+        0, 0, s, 2 * s
+    });
+    Vec *eig = mat_vec(4);
+
+    mat_eigvals(eig, A);
+    sort_desc(eig->data, 4);
+
+    CHECK_FLOAT_EQ_TOL(eig->data[0], 1.0f, 1e-5f);
+    CHECK_FLOAT_EQ_TOL(eig->data[1] / s, 3.41421356f, 1e-3f);
+    CHECK_FLOAT_EQ_TOL(eig->data[2] / s, 2.0f, 1e-3f);
+    CHECK_FLOAT_EQ_TOL(eig->data[3] / s, 0.58578644f, 1e-3f);
+
+    mat_free_mat(A);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
+// Real parts of the eigenvalues of a 3x3 matrix with entries -1, 0 and 1, from
+// its characteristic polynomial x^3 - t*x^2 + m*x - d
+static void eigvals_3x3_exact(mat_elem_t *out, const Mat *A) {
+    double a = MAT_AT(A, 0, 0), b = MAT_AT(A, 0, 1), c = MAT_AT(A, 0, 2);
+    double p = MAT_AT(A, 1, 0), q = MAT_AT(A, 1, 1), r = MAT_AT(A, 1, 2);
+    double u = MAT_AT(A, 2, 0), v = MAT_AT(A, 2, 1), w = MAT_AT(A, 2, 2);
+    double t = a + q + w;
+    double m = a * q - b * p + a * w - c * u + q * w - r * v;
+    double d = a * (q * w - r * v) - b * (p * w - r * u) + c * (p * v - q * u);
+
+    // Repeated roots are always integers, so look for those before bisecting
+    double x = -3;
+    while (x <= 3 && ((x - t) * x + m) * x != d) x++;
+    if (x > 3) {
+        double lo = -4, hi = 4;
+        for (int i = 0; i < 60; i++) {
+            x = (lo + hi) / 2;
+            if (((x - t) * x + m) * x < d) lo = x;
+            else hi = x;
+        }
+    }
+
+    // The other two are the roots of x^2 + e*x + f
+    double e = x - t, f = x * e + m;
+    double disc = e * e - 4 * f;
+    double root = disc > 0 ? sqrt(disc) : 0;
+    out[0] = (mat_elem_t)x;
+    out[1] = (mat_elem_t)((-e + root) / 2);
+    out[2] = (mat_elem_t)((-e - root) / 2);
+}
+
+void test_eigvals_all_3x3(void) {
+    TEST_BEGIN("mat_eigvals and mat_eigen for all 3x3 matrices of -1, 0 and 1");
+    Mat *A = mat_mat(3, 3);
+    Mat *V = mat_mat(3, 3);
+    Vec *eig = mat_vec(3);
+    Vec *eig_full = mat_vec(3);
+    mat_elem_t exact[3];
+    int wrong = 0, wrong_full = 0;
+
+    for (int code = 0; code < 19683; code++) {
+        for (int i = 0, rest = code; i < 9; i++, rest /= 3) A->data[i] = rest % 3 - 1;
+        eigvals_3x3_exact(exact, A);
+        mat_eigvals(eig, A);
+        mat_eigen(V, eig_full, A);
+        sort_desc(exact, 3);
+        sort_desc(eig->data, 3);
+        sort_desc(eig_full->data, 3);
+
+        // A triple root can move by the cube root of the rounding error.
+        int ok = 1, ok_full = 1;
+        for (int i = 0; i < 3; i++) {
+            ok = ok && MAT_FABS(eig->data[i] - exact[i]) < 2e-2f;
+            ok_full = ok_full && MAT_FABS(eig_full->data[i] - exact[i]) < 2e-2f;
+        }
+        wrong += !ok;
+        wrong_full += !ok_full;
+    }
+    CHECK_FLOAT_EQ(wrong, 0.0f);
+    CHECK_FLOAT_EQ(wrong_full, 0.0f);
+
+    mat_free_mat(A);
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    mat_free_mat(eig_full);
+    TEST_END();
+}
+
+void test_eigvals_no_convergence(void) {
+    TEST_BEGIN("mat_eigvals and mat_eigen return NaN without convergence");
+    // 5 and 6 are eigenvalues on their own, but the other three never converge
+    Mat *A = mat_from(5, 5, (mat_elem_t[]){
+        1, NAN, 3, 0, 0,
+        4, 5, 6, 0, 0,
+        7, 8, 9, 0, 0,
+        0, 0, 0, 5, 0,
+        0, 0, 0, 0, 6
+    });
+    Mat *V = mat_mat(5, 5);
+    Vec *eig = mat_vec(5);
+
+    mat_eigvals(eig, A);
+    for (size_t i = 0; i < 5; i++) CHECK(isnan(eig->data[i]));
+
+    mat_eigen(V, eig, A);
+    for (size_t i = 0; i < 5; i++) CHECK(isnan(eig->data[i]));
+    for (size_t i = 0; i < 25; i++) CHECK(isnan(V->data[i]));
+
+    mat_free_mat(A);
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 /* ========================================================================== */
 /* mat_eigvals_sym tests                                                      */
 /* ========================================================================== */
@@ -1220,6 +1383,53 @@ void test_eigen_2x2_complex(void) {
     TEST_END();
 }
 
+void test_eigen_2x2_complex_vectors(void) {
+    TEST_BEGIN("mat_eigen 2x2 complex eigenvectors");
+    Mat *V = mat_mat(2, 2);
+    Vec *eig = mat_vec(2);
+
+    // Eigenvalues ±0.01i, eigenvector [1, 1e-5i]
+    Mat *A = mat_from(2, 2, (mat_elem_t[]){
+        0, 1000,
+        -1e-7f, 0
+    });
+    mat_eigen(V, eig, A);
+    CHECK_FLOAT_EQ_TOL(MAT_AT(V, 0, 0), 1.0f, 1e-6f);
+    CHECK_FLOAT_EQ_TOL(MAT_AT(V, 1, 0), 0.0f, 1e-9f);
+    CHECK_FLOAT_EQ_TOL(MAT_AT(V, 0, 1), 0.0f, 1e-9f);
+    CHECK_FLOAT_EQ_TOL(MAT_AT(V, 1, 1), 1e-5f, 1e-9f);
+    mat_free_mat(A);
+
+    // The larger off-diagonal entry on either side
+    A = mat_from(2, 2, (mat_elem_t[]){
+        1, 5,
+        -2, 3
+    });
+    CHECK(eigen_error(A) < 1e-5f);
+    mat_free_mat(A);
+    A = mat_from(2, 2, (mat_elem_t[]){
+        1, -2,
+        5, 3
+    });
+    CHECK(eigen_error(A) < 1e-5f);
+    mat_free_mat(A);
+
+    mat_free_mat(V);
+    mat_free_mat(eig);
+    TEST_END();
+}
+
+void test_eigen_permutation(void) {
+    TEST_BEGIN("mat_eigen of matrices that rotate a vector's entries");
+    for (size_t n = 3; n <= 20; n++) {
+        Mat *A = mat_mat(n, n);
+        for (size_t i = 0; i < n; i++) MAT_SET(A, (i + 1) % n, i, 1);
+        CHECK(eigen_error(A) < 1e-3f);
+        mat_free_mat(A);
+    }
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_eigvals:\n");
 
@@ -1234,6 +1444,11 @@ int main(void) {
     test_eigvals_5x5_trace();
     test_eigvals_10x10_trace();
     test_eigvals_non_symmetric();
+    test_eigvals_stuck_shift();
+    test_eigvals_zero_diagonal();
+    test_eigvals_small_block();
+    test_eigvals_all_3x3();
+    test_eigvals_no_convergence();
 
     printf("\nmat_eigvals_sym:\n");
 
@@ -1276,6 +1491,8 @@ int main(void) {
     test_eigen_jordan_block();
     test_eigen_eigenvalues_match();
     test_eigen_2x2_complex();
+    test_eigen_2x2_complex_vectors();
+    test_eigen_permutation();
 
     TEST_SUMMARY();
 }

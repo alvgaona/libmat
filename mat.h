@@ -857,6 +857,7 @@ MAT_NOT_IMPLEMENTED MATDEF void mat_eig(const Mat *A, Vec *eigenvalues,
 // Uses Hessenberg reduction followed by implicit QR iteration.
 // Eigenvalues are returned in arbitrary order.
 // For complex eigenvalues (conjugate pairs), the real part is stored.
+// If the iteration doesn't converge, every entry of out is NaN.
 MATDEF void mat_eigvals(Vec *out, const Mat *A);
 
 // Eigenvalues of symmetric matrix (faster than mat_eigvals for symmetric input).
@@ -7790,7 +7791,9 @@ MAT_INTERNAL_STATIC void mat__hessenberg_(Mat *A, mat_elem_t *Q, size_t ldq) {
 // Uses implicit double shift for better convergence with complex eigenvalues
 // Reference: Golub & Van Loan, "Matrix Computations", Algorithm 7.5.1
 // If Z is provided, accumulate transformations: Z = Z * (product of rotations)
-MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi,
+// The shifts come from the bottom 2x2 block. If exceptional is set they are
+// arbitrary ones of the same size instead, for when the usual ones make no progress.
+MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi, int exceptional,
                                         mat_elem_t *Z, size_t ldz) {
   size_t n = H->rows;
   mat_elem_t *data = H->data;
@@ -7838,34 +7841,34 @@ MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi,
   mat_elem_t cc = MAT_AT(H, hi, hi - 1);
   mat_elem_t d = MAT_AT(H, hi, hi);
 
-  mat_elem_t s = a + d;  // trace = σ₁ + σ₂
-  mat_elem_t t = a * d - b * cc;  // det = σ₁σ₂
+  if (exceptional) {
+    // The same ones as in LAPACK
+    cc = MAT_FABS(cc) + MAT_FABS(MAT_AT(H, hi - 1, hi - 2));
+    d += (mat_elem_t)0.75 * cc;
+    a = d;
+    b = (mat_elem_t)-0.4375 * cc;
+  }
 
-  // First column of M = H² - sH + tI
-  // M[0:3, 0] = H² e₁ - s H e₁ + t e₁
-  // where e₁ = (1, 0, 0, ...)^T at position lo
   mat_elem_t h00 = MAT_AT(H, lo, lo);
   mat_elem_t h10 = MAT_AT(H, lo + 1, lo);
   mat_elem_t h01 = MAT_AT(H, lo, lo + 1);
   mat_elem_t h11 = MAT_AT(H, lo + 1, lo + 1);
   mat_elem_t h21 = MAT_AT(H, lo + 2, lo + 1);
 
-  // First column of M = (H - σ₁I)(H - σ₂I)
-  // x = h00² + h01*h10 - s*h00 + t
-  // y = h10*(h00 + h11 - s)
-  // z = h10*h21
-  mat_elem_t x = h00 * h00 + h01 * h10 - s * h00 + t;
-  mat_elem_t y = h10 * (h00 + h11 - s);
+  // First column of M = (H - σ₁I)(H - σ₂I) = H² - (a + d)H + (a*d - b*cc)I
+  // It gets tiny when eigenvalues repeat, so subtract the shifts before multiplying
+  mat_elem_t x = (h00 - a) * (h00 - d) - b * cc + h01 * h10;
+  mat_elem_t y = h10 * ((h00 - a) + (h11 - d));
   mat_elem_t z = h10 * h21;
 
   // Chase 3x3 bulge down using Householder reflections
   for (size_t k = lo; k < hi - 1; k++) {
     // Compute Householder to zero y, z
-    mat_elem_t norm_sq = x * x + y * y + z * z;
-    mat_elem_t norm = MAT_SQRT(norm_sq);
+    mat_elem_t largest = MAT_FABS(x);
+    if (MAT_FABS(y) > largest) largest = MAT_FABS(y);
+    if (MAT_FABS(z) > largest) largest = MAT_FABS(z);
 
-    if (norm < MAT_DEFAULT_EPSILON) {
-      // Skip if essentially zero
+    if (largest == 0) {
       if (k < hi - 2) {
         x = MAT_AT(H, k + 1, k);
         y = MAT_AT(H, k + 2, k);
@@ -7874,6 +7877,13 @@ MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi,
       continue;
     }
 
+    // Only the direction matters, and the squares of tiny entries underflow
+    if (largest < MAT_DEFAULT_EPSILON) {
+      x /= largest;
+      y /= largest;
+      z /= largest;
+    }
+    mat_elem_t norm = MAT_SQRT(x * x + y * y + z * z);
     mat_elem_t beta = (x >= 0) ? -norm : norm;
     mat_elem_t v0 = x - beta;
     mat_elem_t tau = -v0 / beta;
@@ -8087,7 +8097,7 @@ MAT_INTERNAL_STATIC void mat__qr_step_with_shifts_(Mat *H, size_t lo, size_t hi,
 
   // For 2x2 block, use single shift (Wilkinson)
   if (hi - lo < 2) {
-    mat__qr_step_(H, lo, hi, Z, ldz);
+    mat__qr_step_(H, lo, hi, 0, Z, ldz);
     return;
   }
 
@@ -8291,7 +8301,7 @@ MAT_INTERNAL_STATIC size_t mat__aed_(Mat *H, size_t lo, size_t hi,
     } else if (w_lo + 1 == w_hi) {
       w_hi -= 2;
     } else {
-      mat__qr_step_(T, w_lo, w_hi, Q->data, nw);
+      mat__qr_step_(T, w_lo, w_hi, 0, Q->data, nw);
     }
   }
 
@@ -8426,17 +8436,21 @@ MAT_INTERNAL_STATIC size_t mat__aed_(Mat *H, size_t lo, size_t hi,
 // Main multishift QR iteration with optional AED
 // H is reduced to quasi-upper-triangular form
 // If Z is provided, accumulate transformations
-MAT_INTERNAL_STATIC void mat__multishift_qr_iter_(Mat *H, mat_elem_t *Z, size_t ldz) {
+// Returns 0 on success, -1 if it doesn't converge.
+MAT_INTERNAL_STATIC int mat__multishift_qr_iter_(Mat *H, mat_elem_t *Z, size_t ldz) {
   size_t n = H->rows;
-  if (n <= 2) return;
+  if (n <= 2) return 0;
 
   size_t max_iter = 30 * n;
   size_t hi = n - 1;
   size_t iter = 0;
+  size_t stalled = 0;  // Steps since the last deflation
 
-  while (hi > 0 && iter < max_iter) {
+  while (hi > 0) {
     // Check for deflation from the bottom
+    size_t old_hi = hi;
     hi = mat__check_deflation_(H, 0, hi);
+    if (hi != old_hi) stalled = 0;
     if (hi == 0) break;
 
     // Find the start of the active block
@@ -8461,10 +8475,20 @@ MAT_INTERNAL_STATIC void mat__multishift_qr_iter_(Mat *H, mat_elem_t *Z, size_t 
       if (hi < 2) break;  // Guard against underflow
       hi -= 2;
     } else {
-      mat__qr_step_(H, lo, hi, Z, ldz);
+      if (iter == max_iter) return -1;
+      stalled++;
+      mat__qr_step_(H, lo, hi, stalled % 10 == 0, Z, ldz);
       iter++;
     }
   }
+  return 0;
+}
+
+// Whether rows and columns k, k+1 of quasi-upper-triangular T are a 2x2 block
+MAT_INTERNAL_STATIC int mat__is_2x2_block_(const Mat *T, size_t k) {
+  if (k + 1 >= T->rows) return 0;
+  mat_elem_t diag_sum = MAT_FABS(MAT_AT(T, k, k)) + MAT_FABS(MAT_AT(T, k + 1, k + 1));
+  return MAT_FABS(MAT_AT(T, k + 1, k)) > MAT_DEFAULT_EPSILON * diag_sum;
 }
 
 // Extract eigenvalues from upper quasi-triangular matrix
@@ -8479,9 +8503,7 @@ MAT_INTERNAL_STATIC size_t mat__extract_eigvals_(Vec *out, const Mat *H,
       out->data[count++] = MAT_AT(H, i, i);
       i++;
     } else {
-      mat_elem_t sub = MAT_AT(H, i + 1, i);
-      if (MAT_FABS(sub) < MAT_DEFAULT_EPSILON *
-              (MAT_FABS(MAT_AT(H, i, i)) + MAT_FABS(MAT_AT(H, i + 1, i + 1)))) {
+      if (!mat__is_2x2_block_(H, i)) {
         // Negligible subdiagonal: treat as 1x1 block
         out->data[count++] = MAT_AT(H, i, i);
         i++;
@@ -8511,13 +8533,6 @@ MAT_INTERNAL_STATIC size_t mat__extract_eigvals_(Vec *out, const Mat *H,
   }
 
   return count;
-}
-
-// Whether rows and columns k, k+1 of quasi-upper-triangular T are a 2x2 block
-MAT_INTERNAL_STATIC int mat__is_2x2_block_(const Mat *T, size_t k) {
-  if (k + 1 >= T->rows) return 0;
-  mat_elem_t diag_sum = MAT_FABS(MAT_AT(T, k, k)) + MAT_FABS(MAT_AT(T, k + 1, k + 1));
-  return MAT_FABS(MAT_AT(T, k + 1, k)) > MAT_DEFAULT_EPSILON * diag_sum;
 }
 
 // Rotate each 2x2 block of H that has real eigenvalues into two 1x1 blocks, the
@@ -9261,10 +9276,12 @@ MAT_INTERNAL_STATIC void mat__eigvals_scalar_(Vec *out, const Mat *A) {
   mat__hessenberg_(H, NULL, 0);
 
   // QR iteration to reduce to quasi-triangular form
-  mat__multishift_qr_iter_(H, NULL, 0);
-
-  // Extract eigenvalues from quasi-triangular form
-  mat__extract_eigvals_(out, H, 0, n - 1);
+  if (mat__multishift_qr_iter_(H, NULL, 0) == 0) {
+    // Extract eigenvalues from quasi-triangular form
+    mat__extract_eigvals_(out, H, 0, n - 1);
+  } else {
+    mat_fill(out, NAN);
+  }
 
   MAT_FREE_MAT(H);
 }
@@ -9290,6 +9307,7 @@ MATDEF void mat_eigvals(Vec *out, const Mat *A) {
 //   - V[:, k] = real part of eigenvector
 //   - V[:, k+1] = imaginary part of eigenvector
 //   - Actual eigenvectors are: V[:, k] ± i * V[:, k+1]
+// If the QR iteration doesn't converge, every entry of V and eigenvalues is NaN.
 MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat *A) {
   size_t n = A->rows;
 
@@ -9353,18 +9371,20 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
       mat_elem_t im = MAT_SQRT(-disc) / 2;
 
       // Eigenvector: real part in col 0, imag part in col 1
-      if (MAT_FABS(c) > MAT_DEFAULT_EPSILON) {
-        mat_elem_t re_part = (trace / 2 - d);
+      // For λ = trace/2 + i*im: v = [λ - d, c] or [b, λ - a]. Both b and c are nonzero here.
+      mat_elem_t re_part = (a - d) / 2;
+      if (MAT_FABS(c) >= MAT_FABS(b)) {
         mat_elem_t norm = MAT_SQRT(re_part * re_part + im * im + c * c);
         MAT_SET(V, 0, 0, re_part / norm);
         MAT_SET(V, 0, 1, im / norm);
         MAT_SET(V, 1, 0, c / norm);
         MAT_SET(V, 1, 1, 0.0);
       } else {
-        MAT_SET(V, 0, 0, 1.0);
+        mat_elem_t norm = MAT_SQRT(re_part * re_part + im * im + b * b);
+        MAT_SET(V, 0, 0, b / norm);
         MAT_SET(V, 0, 1, 0.0);
-        MAT_SET(V, 1, 0, 0.0);
-        MAT_SET(V, 1, 1, 1.0);
+        MAT_SET(V, 1, 0, -re_part / norm);
+        MAT_SET(V, 1, 1, im / norm);
       }
     }
     return;
@@ -9381,7 +9401,13 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
   mat__hessenberg_(H, Q->data, n);
 
   // QR iteration, accumulating transformations in Q
-  mat__multishift_qr_iter_(H, Q->data, n);
+  if (mat__multishift_qr_iter_(H, Q->data, n) != 0) {
+    mat_fill(eigenvalues, NAN);
+    mat_fill(V, NAN);
+    MAT_FREE_MAT(H);
+    MAT_FREE_MAT(Q);
+    return;
+  }
   mat__split_real_blocks_(H, Q->data, n);
 
   // Extract eigenvalues from quasi-triangular Schur form H
