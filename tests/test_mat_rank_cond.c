@@ -2,6 +2,7 @@
 #define MAT_IMPLEMENTATION
 #include "mat.h"
 #include "test.h"
+#include <float.h>
 
 void test_rank_full_rank(void) {
     TEST_BEGIN("mat_rank full rank matrix");
@@ -191,6 +192,70 @@ void test_cond_rectangular(void) {
     TEST_END();
 }
 
+void test_cond_zero(void) {
+    TEST_BEGIN("mat_cond zero matrix");
+    for (size_t n = 3; n <= 23; n += 20) {
+        Mat *Z = mat_zeros(n, n + 1);
+        CHECK(mat_rank(Z) == 0);
+        CHECK(mat_cond(Z) == MAT_HUGE_VAL);
+        mat_free_mat(Z);
+    }
+    TEST_END();
+}
+
+// Issues #24 and #25: the scale of A must not matter, below and above the 20
+// columns where mat_svd changes its algorithm
+void test_scaled(void) {
+    TEST_BEGIN("mat_rank and mat_cond small and large entries");
+    // The last one is close to the largest number, where S[0] * n overflows
+    double scales[] = {1, 0.01, 1e-5, 1e10, 1e-30, 1e30,
+                       sizeof(mat_elem_t) == sizeof(double) ? 1e306 : 1e36};
+    size_t sizes[][2] = {{4, 4}, {8, 5}, {5, 8}, {20, 20}, {30, 25}, {25, 30}};
+    for (size_t t = 0; t < sizeof(sizes) / sizeof(sizes[0]); t++) {
+        size_t m = sizes[t][0], n = sizes[t][1], k = m < n ? m : n;
+        Mat *A = mat_mat(m, n);
+        Mat *B = mat_mat(m, n);
+        mat_elem_t cond = 0;
+        for (size_t s = 0; s < sizeof(scales) / sizeof(scales[0]); s++) {
+            for (size_t i = 0; i < m; i++)
+                for (size_t j = 0; j < n; j++) {
+                    double x = (double)(i * n + j);
+                    MAT_SET(A, i, j, (double)(i + j) / (m + n) * scales[s]);
+                    MAT_SET(B, i, j, sin(x * x) * scales[s]);
+                }
+            CHECK(mat_rank(A) == 2);
+            CHECK(mat_cond(A) == MAT_HUGE_VAL);
+            CHECK(mat_rank(B) == k);
+            if (s == 0) cond = mat_cond(B);
+            CHECK_FLOAT_EQ_TOL(mat_cond(B) / cond, 1, 1e-4);
+        }
+        mat_free_mat(A);
+        mat_free_mat(B);
+    }
+    TEST_END();
+}
+
+static void test_rank_cond_extreme_scale(void) {
+    TEST_BEGIN("rank and condition number when singular values overflow");
+    // [I I] has equal singular values sqrt(2), which overflow after scaling.
+#ifdef MAT_DOUBLE_PRECISION
+    mat_elem_t scale = DBL_MAX;
+#else
+    mat_elem_t scale = FLT_MAX;
+#endif
+    for (size_t n = 2; n <= 20; n += 18) {
+        Mat *A = mat_zeros(n, 2 * n);
+        for (size_t i = 0; i < n; i++) {
+            MAT_SET(A, i, i, scale);
+            MAT_SET(A, i, i + n, scale);
+        }
+        CHECK(mat_rank(A) == n);
+        CHECK_FLOAT_EQ_TOL(mat_cond(A), 1, 1e-5f);
+        mat_free_mat(A);
+    }
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_rank and mat_cond:\n");
 
@@ -203,6 +268,9 @@ int main(void) {
     test_cond_ill_conditioned();
     test_cond_singular();
     test_cond_rectangular();
+    test_cond_zero();
+    test_scaled();
+    test_rank_cond_extreme_scale();
 
     TEST_SUMMARY();
 }
