@@ -121,6 +121,26 @@ static void test_solve_spd_not_positive_definite(void) {
   TEST_END();
 }
 
+static void test_solve_spd_nan(void) {
+  TEST_BEGIN("solve_spd_nan");
+
+  Mat *A = mat_from(2, 2, (mat_elem_t[]){
+    NAN, 0,
+    0, 1
+  });
+  Vec *b = mat_vec_from(2, (mat_elem_t[]){1, 1});
+  Vec *x = mat_vec(2);
+
+  int ret = mat_solve_spd(x, A, b);
+  CHECK(ret == -1);
+
+  mat_free_mat(A);
+  mat_free_mat(b);
+  mat_free_mat(x);
+
+  TEST_END();
+}
+
 static void test_solve_spd_verify_residual(size_t n, const char *name, mat_elem_t tol) {
   TEST_BEGIN(name);
 
@@ -181,6 +201,7 @@ int main(void) {
   test_solve_spd_2x2();
   test_solve_spd_3x3();
   test_solve_spd_not_positive_definite();
+  test_solve_spd_nan();
   test_solve_spd_verify_residual(10, "solve_spd_random_10x10", 1e-3f);
   test_solve_spd_verify_residual(50, "solve_spd_random_50x50", 1e-3f);
   test_solve_spd_verify_residual(100, "solve_spd_random_100x100", 1e-2f);
