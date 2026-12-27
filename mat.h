@@ -986,9 +986,29 @@ static inline void mat_scratch_free_(void *ptr) { MAT_FREE(ptr); }
 // AXPY: y[0:n] += alpha * x[0:n]
 MAT_INTERNAL_STATIC void mat__axpy_scalar(mat_elem_t *y, mat_elem_t alpha,
                                           const mat_elem_t *x, size_t n) {
+#ifdef MAT_HAS_SCALAR_TILES
+  // Four at a time, so that the stores don't wait for the multiply-adds. The
+  // rest has no loop, which would be slow to set up for a short column
+  for (; n >= 4; n -= 4, y += 4, x += 4) {
+    mat_elem_t y0 = y[0] + alpha * x[0], y1 = y[1] + alpha * x[1];
+    mat_elem_t y2 = y[2] + alpha * x[2], y3 = y[3] + alpha * x[3];
+    y[0] = y0;
+    y[1] = y1;
+    y[2] = y2;
+    y[3] = y3;
+  }
+  if (n >= 2) {
+    mat_elem_t y0 = y[0] + alpha * x[0], y1 = y[1] + alpha * x[1];
+    y[0] = y0;
+    y[1] = y1;
+  }
+  if (n % 2)
+    y[n - 1] += alpha * x[n - 1];
+#else
   for (size_t i = 0; i < n; i++) {
     y[i] += alpha * x[i];
   }
+#endif
 }
 
 #ifdef MAT_HAS_ARM_NEON
@@ -1074,9 +1094,28 @@ MAT_INTERNAL_STATIC void mat__axpy_kernel(mat_elem_t *y, mat_elem_t alpha,
 
 // SCAL: y[0:n] *= alpha
 MAT_INTERNAL_STATIC void mat__scal_scalar(mat_elem_t *y, mat_elem_t alpha, size_t n) {
+#ifdef MAT_HAS_SCALAR_TILES
+  // As in mat__axpy_scalar
+  for (; n >= 4; n -= 4, y += 4) {
+    mat_elem_t y0 = y[0] * alpha, y1 = y[1] * alpha;
+    mat_elem_t y2 = y[2] * alpha, y3 = y[3] * alpha;
+    y[0] = y0;
+    y[1] = y1;
+    y[2] = y2;
+    y[3] = y3;
+  }
+  if (n >= 2) {
+    mat_elem_t y0 = y[0] * alpha, y1 = y[1] * alpha;
+    y[0] = y0;
+    y[1] = y1;
+  }
+  if (n % 2)
+    y[n - 1] *= alpha;
+#else
   for (size_t i = 0; i < n; i++) {
     y[i] *= alpha;
   }
+#endif
 }
 
 #ifdef MAT_HAS_ARM_NEON
@@ -4579,6 +4618,19 @@ MATDEF void mat_qr_r(const Mat *A, Mat *R) {
   MAT_FREE(v_data);
 }
 
+// Zeroed memory for an n x n matrix, a vector after it and an identity
+// permutation. One block, because malloc takes longer than the maths on a small
+// matrix. n * (n + 1) is even, which aligns the permutation
+MAT_INTERNAL_STATIC mat_elem_t *mat__plu_work_(size_t n, Perm *p) {
+  size_t len = n * (n + 1);
+  mat_elem_t *work = (mat_elem_t *)MAT_CALLOC(
+      1, len * sizeof(mat_elem_t) + n * sizeof(size_t));
+  p->data = (size_t *)(work + len);
+  p->size = n;
+  mat_perm_identity(p);
+  return work;
+}
+
 #define MAT_PLU_BLOCK_SIZE 16 // must be a power of two
 // The last block can be larger, because updating only a few columns is slow
 #define MAT_PLU_LAST_BLOCK_SIZE 24
@@ -4857,31 +4909,22 @@ MATDEF int mat_plu(const Mat *A, Mat *L, Mat *U, Perm *p) {
   MAT_ASSERT(U->rows == n && U->cols == n);
   MAT_ASSERT(p->size == n);
 
-  Mat *M = mat_rdeep_copy(A);
+  if (U->data != A->data)
+    mat_deep_copy(U, A);
   mat_perm_identity(p);
+  int swap_count = mat__plu_blocked_(U, p);
 
-  // Column-major blocked PLU
-  int swap_count = mat__plu_blocked_(M, p);
-
-  // Extract L and U from M (column-major result)
-  // M contains L (below diagonal) and U (on and above diagonal)
+  // Move the part below the diagonal from U to L
   mat_eye(L);
-  memset(U->data, 0, n * n * sizeof(mat_elem_t));
-
-  mat_elem_t *data = M->data;
   for (size_t j = 0; j < n; j++) {
-    mat_elem_t *Mj = &data[j * n];
     mat_elem_t *Lj = &L->data[j * n];
     mat_elem_t *Uj = &U->data[j * n];
-    // L[i,j] for i > j (below diagonal)
-    for (size_t i = j + 1; i < n; i++)
-      Lj[i] = Mj[i];
-    // U[i,j] for i <= j (on and above diagonal)
-    for (size_t i = 0; i <= j; i++)
-      Uj[i] = Mj[i];
+    for (size_t i = j + 1; i < n; i++) {
+      Lj[i] = Uj[i];
+      Uj[i] = 0;
+    }
   }
 
-  MAT_FREE_MAT(M);
   return swap_count;
 }
 
@@ -5090,24 +5133,23 @@ MATDEF void mat_solve(Vec *x, const Mat *A, const Vec *b) {
   size_t n = A->rows;
 
   // L (below the diagonal) and U share one matrix
-  Mat *LU = mat_rdeep_copy(A);
-  Perm *p = mat_perm(n);
-  Vec *pb = mat_vec(n);
+  Perm p;
+  mat_elem_t *work = mat__plu_work_(n, &p);
+  Mat LU = {n, n, work};
+  Vec pb = {n, 1, work + n * n};
 
-  mat_perm_identity(p);
-  mat__plu_blocked_(LU, p);
+  mat_deep_copy(&LU, A);
+  mat__plu_blocked_(&LU, &p);
 
   for (size_t i = 0; i < n; i++) {
-    pb->data[i] = b->data[p->data[i]];
+    pb.data[i] = b->data[p.data[i]];
   }
 
   // Each solve reads only its own triangle
-  mat_solve_tril_unit(x, LU, pb);
-  mat_solve_triu(x, LU, x);
+  mat_solve_tril_unit(x, &LU, &pb);
+  mat_solve_triu(x, &LU, x);
 
-  MAT_FREE_MAT(LU);
-  MAT_FREE_PERM(p);
-  MAT_FREE_MAT(pb);
+  MAT_FREE(work);
 }
 
 MATDEF int mat_solve_spd(Vec *x, const Mat *A, const Vec *b) {
@@ -6436,13 +6478,11 @@ MATDEF void mat_inv(Mat *out, const Mat *A) {
   // P * A = L * U, with L and U packed in out
   if (out->data != A->data)
     mat_deep_copy(out, A);
-  Perm *p = mat_perm(n);
-  mat_perm_identity(p);
-  mat__plu_blocked_(out, p);
+  Perm p;
+  mat_elem_t *X = mat__plu_work_(n, &p);
+  mat__plu_blocked_(out, &p);
 
   const mat_elem_t *LU = out->data;
-  Mat *inv = mat_zeros(n, n);
-  mat_elem_t *X = inv->data;
 
   // Both solves below work on blocks of whole columns, and use the k solved
   // columns next to a block boundary to update the k on the other side, with k
@@ -6488,10 +6528,9 @@ MATDEF void mat_inv(Mat *out, const Mat *A) {
 
   // A^-1 = X * P
   for (size_t j = 0; j < n; j++)
-    memcpy(&out->data[p->data[j] * n], &X[j * n], n * sizeof(mat_elem_t));
+    memcpy(&out->data[p.data[j] * n], &X[j * n], n * sizeof(mat_elem_t));
 
-  MAT_FREE_MAT(inv);
-  MAT_FREE_PERM(p);
+  MAT_FREE(X);
 }
 
 MATDEF mat_elem_t mat_det(const Mat *A) {
@@ -6499,20 +6538,19 @@ MATDEF mat_elem_t mat_det(const Mat *A) {
   MAT_ASSERT_SQUARE(A);
   size_t n = A->rows;
 
-  Mat *LU = mat_rdeep_copy(A);
-  Perm *p = mat_perm(n);
+  Perm p;
+  Mat LU = {n, n, mat__plu_work_(n, &p)};
 
-  mat_perm_identity(p);
-  int swaps = mat__plu_blocked_(LU, p);
+  mat_deep_copy(&LU, A);
+  int swaps = mat__plu_blocked_(&LU, &p);
 
   // det = (-1)^swaps * product of U diagonal
   mat_elem_t det = (swaps % 2 == 0) ? 1 : -1;
   for (size_t i = 0; i < n; i++) {
-    det *= LU->data[i * n + i];
+    det *= LU.data[i * n + i];
   }
 
-  MAT_FREE_MAT(LU);
-  MAT_FREE_PERM(p);
+  MAT_FREE(LU.data);
 
   return det;
 }

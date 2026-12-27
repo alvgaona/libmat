@@ -122,7 +122,7 @@ static void test_plu_row_swaps(void) {
     TEST_BEGIN("plu_row_swaps");
 
     // No large diagonal, so most columns need a swap. Sizes around the block sizes
-    size_t sizes[] = {15, 16, 17, 24, 25, 33, 40, 64, 100, 200};
+    size_t sizes[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 25, 33, 40, 64, 100, 200};
     for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
         size_t n = sizes[s];
         Mat *A = mat_mat(n, n);
@@ -151,6 +151,39 @@ static void test_plu_row_swaps(void) {
         mat_free_mat(LU);
         mat_free_perm(p);
     }
+
+    TEST_END();
+}
+
+static void test_plu_in_place(void) {
+    TEST_BEGIN("plu_in_place");
+
+    // L or U can use the memory of A
+    mat_elem_t values[] = {1, 2, 3, 0, 1, 4, 5, 6, 0};
+    Mat *A = mat_from(3, 3, values);
+    Mat *L = mat_mat(3, 3);
+    Mat *U = mat_mat(3, 3);
+    Mat *in_place = mat_from(3, 3, values);
+    Mat *other = mat_mat(3, 3);
+    Perm *p = mat_perm(3);
+
+    mat_plu(A, L, U, p);
+
+    mat_plu(in_place, other, in_place, p);
+    CHECK(mat_equals(in_place, U));
+    CHECK(mat_equals(other, L));
+
+    mat_init(in_place, values);
+    mat_plu(in_place, in_place, other, p);
+    CHECK(mat_equals(in_place, L));
+    CHECK(mat_equals(other, U));
+
+    mat_free_mat(A);
+    mat_free_mat(L);
+    mat_free_mat(U);
+    mat_free_mat(in_place);
+    mat_free_mat(other);
+    mat_free_perm(p);
 
     TEST_END();
 }
@@ -200,6 +233,7 @@ int main(void) {
     test_plu_random(50, "plu_random_50x50", 1e-4f);
     test_plu_random(100, "plu_random_100x100", 1e-3f);
     test_plu_row_swaps();
+    test_plu_in_place();
     test_det_consistency();
 
     TEST_SUMMARY();

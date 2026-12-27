@@ -118,6 +118,35 @@ static void test_solve_verify_residual(size_t n, size_t shift, const char *name,
     TEST_END();
 }
 
+static void test_solve_in_place(void) {
+    TEST_BEGIN("solve_in_place");
+
+    // Whole numbers, a large entry in every row and x = 1. Each row but the
+    // last needs a swap
+    for (size_t n = 1; n <= 40; n++) {
+        Mat *A = mat_mat(n, n);
+        Vec *x = mat_vec(n);
+        for (size_t i = 0; i < n; i++) {
+            for (size_t j = 0; j < n; j++) {
+                mat_elem_t val = j == (i + 1) % n ? 100 : (mat_elem_t)(rand() % 5 - 2);
+                mat_set_at(A, i, j, val);
+                x->data[i] += val;
+            }
+        }
+
+        mat_solve(x, A, x);
+
+        for (size_t i = 0; i < n; i++) {
+            CHECK_FLOAT_EQ_TOL(x->data[i], 1.0f, 1e-4f);
+        }
+
+        mat_free_mat(A);
+        mat_free_mat(x);
+    }
+
+    TEST_END();
+}
+
 static void test_solve_1x1(void) {
     TEST_BEGIN("solve_1x1");
 
@@ -167,6 +196,7 @@ int main(void) {
     test_solve_2x2();
     test_solve_3x3();
     test_solve_small_scale();
+    test_solve_in_place();
     test_solve_verify_residual(10, 0, "solve_random_10x10", 1e-4f);
     test_solve_verify_residual(50, 0, "solve_random_50x50", 1e-3f);
     test_solve_verify_residual(100, 0, "solve_random_100x100", 1e-2f);
