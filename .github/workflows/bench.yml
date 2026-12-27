@@ -16,6 +16,8 @@ jobs:
     name: compare (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      EIGEN_VERSION: 5.0.1
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +71,35 @@ jobs:
       # The benchmarks need Eigen 5, which Ubuntu doesn't package yet
       - name: Download Eigen
         shell: bash
-        run: git clone --depth 1 --branch 5.0.1 https://gitlab.com/libeigen/eigen.git deps/eigen
+        run: git clone --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com/libeigen/eigen.git deps/eigen
+
+      # Details the benchmarks don't report, as the first line of their JSON output
+      - name: Read platform details
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              cpu=$(lscpu | sed -n 's/^ *Model name: *//p')
+              cache() { lscpu -B -C=NAME,ONE-SIZE | awk -v name="$1" '$1 == name { print $2 }'; }
+              l1=$(cache L1d) l2=$(cache L2) l3=$(cache L3) ;;
+            macOS)
+              cpu=$(sysctl -n machdep.cpu.brand_string)
+              l1=$(sysctl -n hw.perflevel0.l1dcachesize) l2=$(sysctl -n hw.perflevel0.l2cachesize) l3= ;;
+            Windows)
+              cpu=$(sed -n '/^model name/ { s/.*: //p; q }' /proc/cpuinfo)
+              l1=$(getconf LEVEL1_DCACHE_SIZE) l2=$(getconf LEVEL2_CACHE_SIZE) l3=$(getconf LEVEL3_CACHE_SIZE) ;;
+          esac
+
+          # OpenBLAS picks its kernels for the CPU when it starts
+          echo '#include <stdio.h>
+          char *openblas_get_config(void), *openblas_get_corename(void);
+          int main(void) { printf("%s\n%s\n", openblas_get_config(), openblas_get_corename()); }' > openblas_info.c
+          clang openblas_info.c -o openblas_info ${{ matrix.ldlibs }}
+          openblas=$(./openblas_info | awk 'NR == 1 { version = $2 } NR == 2 { print version ", " $1 " kernels" }')
+
+          jq -nc --arg cpu "$cpu" --arg l1 "$l1" --arg l2 "$l2" --arg l3 "$l3" \
+            --arg flags "${{ matrix.cxxflags }}" --arg image "$ImageOS $ImageVersion" \
+            --arg eigen "$EIGEN_VERSION" --arg openblas "$openblas" \
+            '{type: "platform"} + $ARGS.named' | tee bench.jsonl
 
       # clang so every system uses the same compiler
       - name: Run benchmarks
@@ -77,15 +107,12 @@ jobs:
           make -s -j4 bench-compare CXX=clang++ \
             CXXFLAGS="-I. -Ideps/eigen ${{ matrix.cxxflags }}" \
             COMPARE_LDLIBS="${{ matrix.ldlibs }}" \
-            BENCH_ARGS="--json --warmup 200ms --time 1s" | tee bench.jsonl
+            BENCH_ARGS="--json --warmup 200ms --time 1s" | tee -a bench.jsonl
 
       - name: Write summary
         run: |
           {
             echo "## ${{ matrix.os }}"
-            lscpu 2>/dev/null | grep 'Model name' ||
-              sysctl -n machdep.cpu.brand_string 2>/dev/null ||
-              grep -m1 'model name' /proc/cpuinfo
             echo
             jq -rsf .github/bench-summary.jq bench.jsonl
           } >> "$GITHUB_STEP_SUMMARY"
