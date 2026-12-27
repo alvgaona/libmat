@@ -6,6 +6,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    labels: [tooling]
     # cliff.toml leaves chore(deps) commits out of the release notes
     commit-message:
       prefix: chore
@@ -19,6 +20,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    labels: [tooling]
     commit-message:
       prefix: chore
       include: scope
