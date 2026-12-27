@@ -26,7 +26,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build mat.c
         run: ${{ matrix.compiler }} ${{ matrix.flags }} -O2 -Wall -Wextra -Werror -c mat.c -o mat.o
@@ -47,7 +47,7 @@ jobs:
           - cc: clang
             cxx: clang++
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build examples
         run: make examples CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
@@ -59,7 +59,7 @@ jobs:
         # Explicit because GCC on Ubuntu 26.04 enables AVX2 by default
         arch: [x86-64, x86-64-v3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Test with ASan and UBSan
         run: make check CFLAGS="-march=${{ matrix.arch }} -fsanitize=address,undefined -g -Wall -Wextra -I."

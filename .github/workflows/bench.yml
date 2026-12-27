@@ -40,7 +40,7 @@ jobs:
       run:
         shell: ${{ matrix.shell || 'bash' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install OpenBLAS (Linux)
         if: runner.os == 'Linux'
