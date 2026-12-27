@@ -1,0 +1,40 @@
+# Development environment only, recipe.yaml builds the conda package
+[workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-arm64", "win-64"]
+
+[tasks]
+check = "make check"
+bench-compare = "make bench-compare"
+
+[dependencies]
+eigen = ">=5.0.1,<6"
+make = ">=4.4.1,<5"
+openblas = ">=0.3.34,<0.4"
+pkg-config = ">=0.29.2,<0.30"
+
+# conda-forge's OpenBLAS includes LAPACKE, so there is no -llapacke
+[target.linux.dependencies]
+gxx = "*"
+
+[target.linux.activation.env]
+COMPARE_LDLIBS = "-lopenblas -lm"
+
+# Uses the compiler from the Xcode command line tools
+[target.osx-arm64.activation.env]
+CPATH = "$CONDA_PREFIX/include"
+COMPARE_LDLIBS = "-L$CONDA_PREFIX/lib -Wl,-rpath,$CONDA_PREFIX/lib -lopenblas"
+
+# The Makefile needs a Unix shell
+[target.win-64.dependencies]
+gxx = "*"
+m2-bash = "*"
+m2-coreutils = "*"
+m2-findutils = "*"
+m2-grep = "*"
+
+[target.win-64.activation.env]
+CPATH = ".pixi/envs/default/Library/include/openblas"
+COMPARE_LDLIBS = "-L.pixi/envs/default/Library/lib -lopenblas -lpthread"
+# OpenBLAS 0.3.34 can crash with AVX-512
+OPENBLAS_CORETYPE = "Haswell"

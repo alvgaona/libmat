@@ -20,3 +20,6 @@ compile_flags.txt
 
 # Claude
 .claude/
+
+# pixi
+.pixi/
