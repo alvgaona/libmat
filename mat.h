@@ -6352,10 +6352,10 @@ MATDEF void mat_inv(Mat *out, const Mat *A) {
 
   const mat_elem_t *LU = M->data;
 
-  // Initialize out to permuted identity: out[:,i] = e_{p[i]}
+  // Initialize out to P, which has a 1 in row i and column p[i]
   memset(out->data, 0, n * n * sizeof(mat_elem_t));
   for (size_t i = 0; i < n; i++) {
-    out->data[i * n + p->data[i]] = 1.0f;
+    out->data[p->data[i] * n + i] = 1.0f;
   }
 
   // Forward substitution: solve L * Y = out in-place
