@@ -16,7 +16,7 @@ jobs:
     name: validate-tag
     runs-on: ubuntu-latest
     steps:
-      - uses: rewire-run/actions/validate-tag@v1
+      - uses: rewire-run/actions/validate-tag@v2
       - uses: actions/checkout@v7
 
       - name: Check tag matches mat.h and recipe.yaml
@@ -40,7 +40,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         compiler: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build mat.c
         run: ${{ matrix.compiler }} -O2 -Wall -Wextra -Werror -c mat.c -o mat.o
@@ -56,7 +56,7 @@ jobs:
       contents: write
       pull-requests: read
     steps:
-      - uses: rewire-run/actions/github-release@v1
+      - uses: rewire-run/actions/github-release@v2
         with:
           download-artifacts: "false"
           files: mat.h
@@ -66,12 +66,12 @@ jobs:
     needs: [release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compute archive sha256
         run: |
           URL="https://github.com/alvgaona/libmat/archive/${{ github.ref_name }}.tar.gz"
           echo "ARCHIVE_SHA256=$(curl -sL "$URL" | sha256sum | awk '{print $1}')" >> "$GITHUB_ENV"
-      - uses: prefix-dev/rattler-build-action@v0.2.36
+      - uses: prefix-dev/rattler-build-action@v0.2.39
         with:
           recipe-path: recipe.yaml
           upload-artifact: true
@@ -82,10 +82,10 @@ jobs:
     needs: [build-package]
     runs-on: ubuntu-latest
     steps:
-      - uses: prefix-dev/rattler-build-action@v0.2.36
+      - uses: prefix-dev/rattler-build-action@v0.2.39
         with:
           setup-only: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: packages
           merge-multiple: true
