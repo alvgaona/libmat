@@ -901,6 +901,7 @@ MAT_NOT_IMPLEMENTED MATDEF void mat_conv2d(Mat *out, const Mat *A,
 
 #ifdef MAT_IMPLEMENTATION
 
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -4078,6 +4079,14 @@ MATDEF mat_elem_t mat_nnz(const Mat *a) {
 
 /* Householder Reflections */
 
+// 1 / x can overflow below this, and in double precision mat_norm_fro loses
+// digits. It is a power of two, so dividing by it is exact
+#ifdef MAT_DOUBLE_PRECISION
+#define MAT_SAFE_MIN MAT_SQRT(DBL_MIN / DBL_EPSILON)
+#else
+#define MAT_SAFE_MIN FLT_MIN
+#endif
+
 MATDEF mat_elem_t mat_householder(Vec *v, mat_elem_t *tau, const Vec *x) {
   MAT_ASSERT_MAT(v);
   MAT_ASSERT_MAT(x);
@@ -4093,6 +4102,14 @@ MATDEF mat_elem_t mat_householder(Vec *v, mat_elem_t *tau, const Vec *x) {
   const mat_elem_t *xd = x->data;
 
   mat_elem_t norm_x = mat_norm_fro(x);
+
+  // v and tau don't depend on the scale of x, so scale tiny vectors up. The
+  // norm alone can't tell them from zero, because it can underflow
+  if (norm_x < MAT_SAFE_MIN && mat_norm_max(x) > 0) {
+    for (size_t i = 0; i < n; i++)
+      vd[i] = xd[i] / MAT_SAFE_MIN;
+    return mat_householder(v, tau, v) * MAT_SAFE_MIN;
+  }
 
   // Exact zero only: an absolute cutoff breaks small-scale matrices
   if (norm_x == 0) {
@@ -4680,6 +4697,17 @@ MAT_INTERNAL_STATIC void mat__trsm_lower_unit_(mat_elem_t *B, size_t ldb,
   }
 }
 
+// Divides x by a nonzero pivot that is at least as large as each of its entries
+MAT_INTERNAL_STATIC void mat__div_by_pivot_(mat_elem_t *x, mat_elem_t pivot,
+                                            size_t n) {
+  if (MAT_FABS(pivot) < MAT_SAFE_MIN) {
+    for (size_t i = 0; i < n; i++)
+      x[i] /= pivot;
+  } else {
+    mat__scal_kernel(x, 1 / pivot, n);
+  }
+}
+
 // Column-major blocked partial pivoting LU (P * A = L * U)
 // Factors a block of full-height columns, then uses the k columns before `end`
 // to update the k after it. k is the largest power of two that divides `end`,
@@ -4714,10 +4742,8 @@ MAT_INTERNAL_STATIC int mat__plu_blocked_(Mat *M, Perm *p) {
       if (col_k[k] == 0)
         continue;
 
-      mat_elem_t pivot_inv = 1.0f / col_k[k];
-
       // Scale L column (contiguous)
-      mat__scal_kernel(&col_k[k + 1], pivot_inv, n - (k + 1));
+      mat__div_by_pivot_(&col_k[k + 1], col_k[k], n - (k + 1));
 
       // Update the rest of the block for all rows below k
       for (size_t j = k + 1; j < end; j++) {
@@ -4807,12 +4833,11 @@ MAT_INTERNAL_STATIC int mat__lu_scalar(Mat *M, Perm *p, Perm *q) {
     }
 
     // Elimination: rank-1 update of trailing submatrix
-    mat_elem_t pivot_inv = 1.0f / data[k * n + k];
     mat_elem_t *row_k = &data[k * n];
 
     for (size_t i = k + 1; i < n; i++) {
       mat_elem_t *row_i = &data[i * n];
-      mat_elem_t l_ik = row_i[k] * pivot_inv;
+      mat_elem_t l_ik = row_i[k] / row_k[k];
       row_i[k] = l_ik;
 
       for (size_t j = k + 1; j < n; j++) {
@@ -4882,8 +4907,7 @@ MAT_INTERNAL_STATIC int mat__lu_neon(Mat *M, Perm *p, Perm *q) {
     }
 
     // Compute multipliers: L[i,k] = M[i,k] / M[k,k] for i > k
-    mat_elem_t pivot_inv = 1.0f / col_k[k];
-    mat__scal_kernel(&col_k[k + 1], pivot_inv, n - k - 1);
+    mat__div_by_pivot_(&col_k[k + 1], col_k[k], n - k - 1);
 
     // Elimination: column-oriented rank-1 update
     // For each column j > k: col_j[k+1:n] -= col_j[k] * col_k[k+1:n]
@@ -4998,10 +5022,9 @@ MATDEF int mat_lu(const Mat *A, Mat *L, Mat *U, Perm *p, Perm *q) {
     }
 
     // Elimination
-    mat_elem_t pivot_inv = 1.0f / data[k * n + k];
+    mat__div_by_pivot_(&data[k * n + k + 1], data[k * n + k], n - k - 1);
     for (size_t i = k + 1; i < n; i++) {
-      mat_elem_t l_ik = data[k * n + i] * pivot_inv;
-      data[k * n + i] = l_ik;
+      mat_elem_t l_ik = data[k * n + i];
       for (size_t j = k + 1; j < n; j++) {
         data[j * n + i] -= l_ik * data[j * n + k];
       }

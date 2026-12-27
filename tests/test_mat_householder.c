@@ -225,6 +225,32 @@ void test_householder_qr_manual(void) {
     TEST_END();
 }
 
+void test_householder_tiny(void) {
+    TEST_BEGIN("mat_householder tiny vector");
+
+    // The last one is the smallest number above zero
+#ifdef MAT_DOUBLE_PRECISION
+    mat_elem_t scales[] = {1e-161, 1e-170, 1e-310, 5e-324};
+#else
+    mat_elem_t scales[] = {1e-40f, 1.4e-45f};
+#endif
+    for (size_t s = 0; s < sizeof(scales) / sizeof(scales[0]); s++) {
+        // In place, as the blocked QR does it
+        Vec *v = mat_from(2, 1, (mat_elem_t[]){3 * scales[s], 4 * scales[s]});
+        mat_elem_t tau;
+
+        mat_elem_t beta = mat_householder(v, &tau, v);
+
+        CHECK_FLOAT_EQ_TOL(beta / scales[s], -5.0f, 1e-4f);
+        CHECK_FLOAT_EQ_TOL(v->data[0], 1.0f, 1e-6f);
+        CHECK_FLOAT_EQ_TOL(v->data[1], 0.5f, 1e-6f);
+        CHECK_FLOAT_EQ_TOL(tau, 1.6f, 1e-6f);
+
+        mat_free_mat(v);
+    }
+    TEST_END();
+}
+
 int main(void) {
     printf("mat_householder:\n");
 
@@ -235,6 +261,7 @@ int main(void) {
     test_householder_right_identity();
     test_householder_left_zeros_column();
     test_householder_qr_manual();
+    test_householder_tiny();
 
     TEST_SUMMARY();
 }

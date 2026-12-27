@@ -108,6 +108,41 @@ static void test_det_row_swaps(void) {
     TEST_END();
 }
 
+static void test_det_low_rank(void) {
+    TEST_BEGIN("det_low_rank");
+
+    // Rank 3. Which pivots become subnormal depends on rounding, so test
+    // both the original matrices and scaled copies.
+#ifdef MAT_DOUBLE_PRECISION
+    mat_elem_t scale = 1e-300;
+#else
+    mat_elem_t scale = 1e-33f;
+#endif
+    Mat *A = mat_mat(27, 27);
+    for (size_t i = 0; i < 27; i++) {
+        for (size_t j = 0; j < 27; j++) {
+            mat_set_at(A, i, j, (mat_elem_t)((i * 3 % 5) * (j * 4 % 6) + (i % 6) * (j % 5) + 1));
+        }
+    }
+    CHECK_FLOAT_EQ(mat_det(A), 0.0f);
+    mat_scale(A, scale);
+    CHECK_FLOAT_EQ(mat_det(A), 0.0f);
+    mat_free_mat(A);
+
+    A = mat_mat(10, 10);
+    for (size_t i = 0; i < 10; i++) {
+        for (size_t j = 0; j < 10; j++) {
+            mat_set_at(A, i, j, (mat_elem_t)((i * 6 % 7) * (j * 4 % 7) + (i % 7) * (j % 7) + 1));
+        }
+    }
+    CHECK_FLOAT_EQ(mat_det(A), 0.0f);
+    mat_scale(A, scale);
+    CHECK_FLOAT_EQ(mat_det(A), 0.0f);
+    mat_free_mat(A);
+
+    TEST_END();
+}
+
 int main(void) {
     test_det_2x2();
     test_det_3x3();
@@ -115,6 +150,7 @@ int main(void) {
     test_det_singular();
     test_det_4x4();
     test_det_row_swaps();
+    test_det_low_rank();
 
     TEST_SUMMARY();
 }
