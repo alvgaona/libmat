@@ -82,11 +82,13 @@ jobs:
               cache() { lscpu -B -C=NAME,ONE-SIZE | awk -v name="$1" '$1 == name { print $2 }'; }
               l1=$(cache L1d) l2=$(cache L2) l3=$(cache L3) ;;
             macOS)
+              # No caches, the virtual machine reports the sizes of the efficiency cores
               cpu=$(sysctl -n machdep.cpu.brand_string)
-              l1=$(sysctl -n hw.perflevel0.l1dcachesize) l2=$(sysctl -n hw.perflevel0.l2cachesize) l3= ;;
+              l1= l2= l3= ;;
             Windows)
-              cpu=$(sed -n '/^model name/ { s/.*: //p; q }' /proc/cpuinfo)
-              l1=$(getconf LEVEL1_DCACHE_SIZE) l2=$(getconf LEVEL2_CACHE_SIZE) l3=$(getconf LEVEL3_CACHE_SIZE) ;;
+              # No L3, getconf adds up all of them on AMD but a core only uses one
+              cpu=$(sed -n '/^model name/ { s/.*: //; s/ *$//p; q }' /proc/cpuinfo)
+              l1=$(getconf LEVEL1_DCACHE_SIZE) l2=$(getconf LEVEL2_CACHE_SIZE) l3= ;;
           esac
 
           # OpenBLAS picks its kernels for the CPU when it starts
