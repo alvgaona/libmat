@@ -224,6 +224,29 @@ static void test_tiny_entries(void) {
     TEST_END();
 }
 
+static void test_repeated(void) {
+    TEST_BEGIN("eigenvectors of a repeated eigenvalue differ");
+    // Scaling to large entries leaves nothing of the smallest divisor in the back
+    // substitution, and both eigenvectors for 0 come out the same
+    const mat_elem_t scales[] = {1, 1e-7f, 1000, 1e10f};
+    for (size_t t = 0; t < 4; t++) {
+        Mat *A = mat_mat(3, 3), *V = mat_mat(3, 3);
+        Vec *eig = mat_vec(3);
+        mat_fill(A, scales[t]);
+        mat_eigen(V, eig, A);
+        CHECK(eigvec_error(A, V, eig, scales[t]) < TOL);
+        for (size_t j = 0; j < 3; j++) {
+            double dot = 0;
+            for (size_t i = 0; i < 3; i++) dot += (double)MAT_AT(V, i, j) * MAT_AT(V, i, (j + 1) % 3);
+            CHECK(fabs(dot) < 0.9);
+        }
+        mat_free_mat(A);
+        mat_free_mat(V);
+        mat_free_mat(eig);
+    }
+    TEST_END();
+}
+
 // Whether both functions return the same bits for A * 4^k as for A, apart from the scale
 static int scales_exactly(const Mat *A, int k, int symmetric) {
     size_t n = A->rows;
@@ -304,9 +327,9 @@ static void test_blocked(void) {
     TEST_END();
 }
 
-// Scaling the largest entry to 1 isn't enough. The fixed tolerances of the general QR
-// iteration are then too large for the small entries of a graded matrix. The symmetric
-// iteration is the reference.
+// The small entries of a graded matrix are far below 1 after scaling, so the general QR
+// iteration must not skip them with a fixed tolerance. The symmetric iteration is the
+// reference.
 static void test_general_matches_symmetric(const char *name, int low_rank) {
     TEST_BEGIN(name);
     for (size_t t = 0; t < 114; t++) {
@@ -350,6 +373,7 @@ int main(void) {
     test_zero();
     test_zero_rows();
     test_tiny_entries();
+    test_repeated();
     test_random();
     test_blocked();
     test_general_matches_symmetric("graded matrices", 0);

@@ -7706,14 +7706,9 @@ MATDEF mat_elem_t mat_cond(const Mat *A) {
 
 /* Eigenvalues (QR Algorithm) */
 
-// mat__eig_scale_ makes n * max|A| about the square of this. The code below compares
-// entries and their products with fixed tolerances. At this size those are far below
-// rounding error, and fourth powers of the entries still don't overflow.
-#ifdef MAT_DOUBLE_PRECISION
-#define MAT_EIG_SCALE_ROOT 2147483648.0 // 2^31
-#else
-#define MAT_EIG_SCALE_ROOT 16384.0f // 2^14
-#endif
+// mat__eig_scale_ brings the largest entry into [1, 4), as the square of this is 4. The
+// fixed tolerances below are meant for entries of about that size.
+#define MAT_EIG_SCALE_ROOT 2
 
 // out = A * s * s for a power of two s, so the entries aren't rounded. Returns s.
 // s * s can overflow, so always multiply by s twice.
@@ -7723,7 +7718,7 @@ MAT_INTERNAL_STATIC mat_elem_t mat__eig_scale_(mat_elem_t *out, const Mat *A) {
   if (max > 0 && max < MAT_HUGE_VAL) {
     // frexp(x) / x is an exact power of two
     int exponent;
-    mat_elem_t root = MAT_SQRT(max) * MAT_SQRT((mat_elem_t)A->rows);
+    mat_elem_t root = MAT_SQRT(max);
     s = MAT_EIG_SCALE_ROOT * (MAT_FREXP(root, &exponent) / root);
   }
 
@@ -7734,8 +7729,23 @@ MAT_INTERNAL_STATIC mat_elem_t mat__eig_scale_(mat_elem_t *out, const Mat *A) {
   return s;
 }
 
-// Undo mat__eig_scale_ on the eigenvalues. The eigenvectors don't change.
+// The 2x2 formulas ignore off-diagonal entries below this times the others. That is far
+// below rounding error, but the squares of anything larger don't underflow.
+#define MAT_EIG_2X2_TOL (MAT_DEFAULT_EPSILON * MAT_DEFAULT_EPSILON)
+
+// Like mat__eig_scale_, but only if the squares in the 2x2 formulas could overflow or
+// underflow. The formulas have no fixed tolerances.
+MAT_INTERNAL_STATIC mat_elem_t mat__eig_scale_2x2_(mat_elem_t *out, const Mat *A) {
+  const mat_elem_t *a = A->data;
+  mat_elem_t sum = MAT_FABS(a[0]) + MAT_FABS(a[1]) + MAT_FABS(a[2]) + MAT_FABS(a[3]);
+  if (!(sum > (mat_elem_t)1e-6 && sum < (mat_elem_t)1e6)) return mat__eig_scale_(out, A);
+  memcpy(out, a, 4 * sizeof(mat_elem_t));
+  return 1;
+}
+
+// Undo the scaling on the eigenvalues. The eigenvectors don't change.
 MAT_INTERNAL_STATIC void mat__eig_unscale_(Vec *eigenvalues, mat_elem_t s) {
+  if (s == 1) return;
   mat_scale(eigenvalues, 1 / s);
   mat_scale(eigenvalues, 1 / s);
 }
@@ -7897,11 +7907,11 @@ MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi,
   // Chase 3x3 bulge down using Householder reflections
   for (size_t k = lo; k < hi - 1; k++) {
     // Compute Householder to zero y, z
-    mat_elem_t norm_sq = x * x + y * y + z * z;
-    mat_elem_t norm = MAT_SQRT(norm_sq);
+    mat_elem_t largest = MAT_FABS(x);
+    if (MAT_FABS(y) > largest) largest = MAT_FABS(y);
+    if (MAT_FABS(z) > largest) largest = MAT_FABS(z);
 
-    if (norm < MAT_DEFAULT_EPSILON) {
-      // Skip if essentially zero
+    if (largest == 0) {
       if (k < hi - 2) {
         x = MAT_AT(H, k + 1, k);
         y = MAT_AT(H, k + 2, k);
@@ -7910,6 +7920,13 @@ MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi,
       continue;
     }
 
+    // Only the direction matters, and the squares of tiny entries underflow
+    if (largest < MAT_DEFAULT_EPSILON) {
+      x /= largest;
+      y /= largest;
+      z /= largest;
+    }
+    mat_elem_t norm = MAT_SQRT(x * x + y * y + z * z);
     mat_elem_t beta = (x >= 0) ? -norm : norm;
     mat_elem_t v0 = x - beta;
     mat_elem_t tau = -v0 / beta;
@@ -9092,7 +9109,7 @@ MAT_INTERNAL_STATIC void mat__eigvals_sym_scalar_(Vec *out, const Mat *A) {
 
   if (n == 2) {
     mat_elem_t M[4];
-    mat_elem_t s = mat__eig_scale_(M, A);
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
     mat_elem_t a = M[0], b = M[2], d = M[3];
 
     mat_elem_t trace = a + d;
@@ -9148,7 +9165,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
   // Handle 2x2 case directly
   if (n == 2) {
     mat_elem_t M[4];
-    mat_elem_t s = mat__eig_scale_(M, A);
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
     mat_elem_t a = M[0], b = M[2], d = M[3];
 
     mat_elem_t trace = a + d;
@@ -9160,7 +9177,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
     mat_elem_t lambda_large = (trace + sqrt_disc) / 2;
 
     // Compute eigenvectors (column 0 for small eigenvalue, column 1 for large)
-    if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
+    if (MAT_FABS(b) > MAT_EIG_2X2_TOL * (MAT_FABS(a) + MAT_FABS(d))) {
       mat_elem_t v1_x, v2_x;
       mat__eig_2x2_diffs_(a - d, b * b, sqrt_disc, &v2_x, &v1_x);
 
@@ -9278,7 +9295,7 @@ MAT_INTERNAL_STATIC void mat__eigvals_scalar_(Vec *out, const Mat *A) {
 
   if (n == 2) {
     mat_elem_t M[4];
-    mat_elem_t s = mat__eig_scale_(M, A);
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
     mat_elem_t a = M[0], b = M[2], c = M[1], d = M[3];
 
     mat_elem_t trace = a + d;
@@ -9347,11 +9364,12 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
 
   if (n == 2) {
     mat_elem_t M[4];
-    mat_elem_t s = mat__eig_scale_(M, A);
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
     mat_elem_t a = M[0], b = M[2], c = M[1], d = M[3];
 
     mat_elem_t trace = a + d;
     mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
+    mat_elem_t tol = MAT_EIG_2X2_TOL * (MAT_FABS(a) + MAT_FABS(b) + MAT_FABS(c) + MAT_FABS(d));
 
     if (disc >= 0) {
       // Real eigenvalues
@@ -9364,7 +9382,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
       // Eigenvectors: (A - λI) * v = 0
       // For λ1: if c != 0, v = [λ1 - d, c], else v = [b, λ1 - a] or [1, 0]
       mat_elem_t x1, x2;
-      if (MAT_FABS(c) > MAT_DEFAULT_EPSILON) {
+      if (MAT_FABS(c) > tol) {
         mat__eig_2x2_diffs_(a - d, b * c, sqrt_disc, &x1, &x2);
         mat_elem_t norm1 = MAT_SQRT(x1 * x1 + c * c);
         MAT_SET(V, 0, 0, x1 / norm1);
@@ -9372,7 +9390,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
         mat_elem_t norm2 = MAT_SQRT(x2 * x2 + c * c);
         MAT_SET(V, 0, 1, x2 / norm2);
         MAT_SET(V, 1, 1, c / norm2);
-      } else if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
+      } else if (MAT_FABS(b) > tol) {
         mat__eig_2x2_diffs_(d - a, b * c, sqrt_disc, &x1, &x2);
         mat_elem_t norm1 = MAT_SQRT(b * b + x1 * x1);
         MAT_SET(V, 0, 0, b / norm1);
