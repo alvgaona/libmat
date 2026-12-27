@@ -76,19 +76,20 @@ static void test_solve_3x3(void) {
     TEST_END();
 }
 
-static void test_solve_verify_residual(size_t n, const char *name, mat_elem_t tol) {
+// The large entry of row i is in column i + shift, so a shift needs row swaps
+static void test_solve_verify_residual(size_t n, size_t shift, const char *name, mat_elem_t tol) {
     TEST_BEGIN(name);
 
-    // Generate random diagonally dominant matrix (well-conditioned)
+    // Generate random matrix with one dominant entry per row (well-conditioned)
     Mat *A = mat_mat(n, n);
     for (size_t i = 0; i < n; i++) {
         mat_elem_t row_sum = 0;
         for (size_t j = 0; j < n; j++) {
             mat_elem_t val = (mat_elem_t)(rand() % 100) / 10.0f - 5.0f;
             mat_set_at(A, i, j, val);
-            if (i != j) row_sum += MAT_FABS(val);
+            if (j != (i + shift) % n) row_sum += MAT_FABS(val);
         }
-        mat_set_at(A, i, i, row_sum + 1.0f);
+        mat_set_at(A, i, (i + shift) % n, row_sum + 1.0f);
     }
 
     // Generate random b
@@ -166,9 +167,11 @@ int main(void) {
     test_solve_2x2();
     test_solve_3x3();
     test_solve_small_scale();
-    test_solve_verify_residual(10, "solve_random_10x10", 1e-4f);
-    test_solve_verify_residual(50, "solve_random_50x50", 1e-3f);
-    test_solve_verify_residual(100, "solve_random_100x100", 1e-2f);
+    test_solve_verify_residual(10, 0, "solve_random_10x10", 1e-4f);
+    test_solve_verify_residual(50, 0, "solve_random_50x50", 1e-3f);
+    test_solve_verify_residual(100, 0, "solve_random_100x100", 1e-2f);
+    test_solve_verify_residual(10, 3, "solve_row_swaps_10x10", 1e-4f);
+    test_solve_verify_residual(100, 30, "solve_row_swaps_100x100", 1e-2f);
 
     TEST_SUMMARY();
 }
