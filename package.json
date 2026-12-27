@@ -1,0 +1,10 @@
+{
+  "name": "libmat",
+  "private": true,
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "lefthook": "2.3.3"
+  },
+  "packageManager": "pnpm@12.28.0"
+}
