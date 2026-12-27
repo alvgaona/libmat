@@ -188,6 +188,7 @@ typedef double mat_elem_t;
 #define MAT_MACHINE_EPSILON DBL_EPSILON
 #define MAT_FABS fabs
 #define MAT_SQRT sqrt
+#define MAT_FREXP frexp
 #define MAT_HUGE_VAL HUGE_VAL
 #else
 typedef float mat_elem_t;
@@ -197,6 +198,7 @@ typedef float mat_elem_t;
 #define MAT_MACHINE_EPSILON FLT_EPSILON
 #define MAT_FABS fabsf
 #define MAT_SQRT sqrtf
+#define MAT_FREXP frexpf
 #define MAT_HUGE_VAL HUGE_VALF
 #endif
 
@@ -7758,6 +7760,50 @@ MATDEF mat_elem_t mat_cond(const Mat *A) {
 
 /* Eigenvalues (QR Algorithm) */
 
+// mat__eig_scale_ brings the largest entry into [1, 4), as the square of this is 4. The
+// fixed tolerances below are meant for entries of about that size.
+#define MAT_EIG_SCALE_ROOT 2
+
+// out = A * s * s for a power of two s, so the entries aren't rounded. Returns s.
+// s * s can overflow, so always multiply by s twice.
+MAT_INTERNAL_STATIC mat_elem_t mat__eig_scale_(mat_elem_t *out, const Mat *A) {
+  mat_elem_t max = mat_norm_max(A);
+  mat_elem_t s = 1;
+  if (max > 0 && max < MAT_HUGE_VAL) {
+    // frexp(x) / x is an exact power of two
+    int exponent;
+    mat_elem_t root = MAT_SQRT(max);
+    s = MAT_EIG_SCALE_ROOT * (MAT_FREXP(root, &exponent) / root);
+  }
+
+  size_t len = A->rows * A->cols;
+  for (size_t i = 0; i < len; i++) {
+    out[i] = A->data[i] * s * s;
+  }
+  return s;
+}
+
+// The 2x2 formulas ignore off-diagonal entries below this times the others. That is far
+// below rounding error, but the squares of anything larger don't underflow.
+#define MAT_EIG_2X2_TOL (MAT_DEFAULT_EPSILON * MAT_DEFAULT_EPSILON)
+
+// Like mat__eig_scale_, but only if the squares in the 2x2 formulas could overflow or
+// underflow. The formulas have no fixed tolerances.
+MAT_INTERNAL_STATIC mat_elem_t mat__eig_scale_2x2_(mat_elem_t *out, const Mat *A) {
+  const mat_elem_t *a = A->data;
+  mat_elem_t sum = MAT_FABS(a[0]) + MAT_FABS(a[1]) + MAT_FABS(a[2]) + MAT_FABS(a[3]);
+  if (!(sum > (mat_elem_t)1e-6 && sum < (mat_elem_t)1e6)) return mat__eig_scale_(out, A);
+  memcpy(out, a, 4 * sizeof(mat_elem_t));
+  return 1;
+}
+
+// Undo the scaling on the eigenvalues. The eigenvectors don't change.
+MAT_INTERNAL_STATIC void mat__eig_unscale_(Vec *eigenvalues, mat_elem_t s) {
+  if (s == 1) return;
+  mat_scale(eigenvalues, 1 / s);
+  mat_scale(eigenvalues, 1 / s);
+}
+
 // Reduce matrix to upper Hessenberg form using Householder reflections
 // H = Q^T * A * Q where H is upper Hessenberg (zeros below sub-diagonal)
 // Modifies A in-place to become H
@@ -8995,11 +9041,12 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_blocked_(mat_elem_t *A, size_t n,
 // Reduce symmetric matrix to tridiagonal form using Householder reflections
 // Output: diagonal d[n], off-diagonal e[n-1]
 // Uses blocked algorithm for large matrices, unblocked for small
-MAT_INTERNAL_STATIC void mat__tridiag_sym_(const Mat *A, mat_elem_t *d, mat_elem_t *e) {
+// Reduces A * s * s and returns s, see mat__eig_scale_
+MAT_INTERNAL_STATIC mat_elem_t mat__tridiag_sym_(const Mat *A, mat_elem_t *d, mat_elem_t *e) {
   size_t n = A->rows;
 
   mat_elem_t *W = (mat_elem_t *)MAT_MALLOC(n * n * sizeof(mat_elem_t));
-  memcpy(W, A->data, n * n * sizeof(mat_elem_t));
+  mat_elem_t s = mat__eig_scale_(W, A);
 
   if (n >= MAT_TRIDIAG_BLOCK_THRESHOLD) {
     mat__tridiag_sym_blocked_(W, n, d, e, MAT_TRIDIAG_BLOCK_SIZE);
@@ -9012,6 +9059,7 @@ MAT_INTERNAL_STATIC void mat__tridiag_sym_(const Mat *A, mat_elem_t *d, mat_elem
   }
 
   MAT_FREE(W);
+  return s;
 }
 
 // Single implicit QR step with Wilkinson shift on tridiagonal matrix
@@ -9101,7 +9149,8 @@ MAT_INTERNAL_STATIC void mat__tridiag_qr_iter_(mat_elem_t *d, mat_elem_t *e, siz
     while (lo > 0) {
       mat_elem_t off = MAT_FABS(e[lo - 1]);
       mat_elem_t diag_sum = MAT_FABS(d[lo - 1]) + MAT_FABS(d[lo]);
-      if (off < MAT_DEFAULT_EPSILON * diag_sum) {
+      // An exact zero also splits the block when both diagonal entries are zero.
+      if (off <= MAT_DEFAULT_EPSILON * diag_sum) {
         e[lo - 1] = 0;
         break;
       }
@@ -9129,9 +9178,9 @@ MAT_INTERNAL_STATIC void mat__eigvals_sym_scalar_(Vec *out, const Mat *A) {
   }
 
   if (n == 2) {
-    mat_elem_t a = MAT_AT(A, 0, 0);
-    mat_elem_t b = MAT_AT(A, 0, 1);
-    mat_elem_t d = MAT_AT(A, 1, 1);
+    mat_elem_t M[4];
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
+    mat_elem_t a = M[0], b = M[2], d = M[3];
 
     mat_elem_t trace = a + d;
     mat_elem_t disc = (a - d) * (a - d) + 4 * b * b;
@@ -9139,6 +9188,7 @@ MAT_INTERNAL_STATIC void mat__eigvals_sym_scalar_(Vec *out, const Mat *A) {
     mat_elem_t sqrt_disc = (disc > 0) ? MAT_SQRT(disc) : 0;
     out->data[0] = (trace + sqrt_disc) / 2;
     out->data[1] = (trace - sqrt_disc) / 2;
+    mat__eig_unscale_(out, s);
     return;
   }
 
@@ -9147,13 +9197,14 @@ MAT_INTERNAL_STATIC void mat__eigvals_sym_scalar_(Vec *out, const Mat *A) {
   mat_elem_t *offdiag = (mat_elem_t *)MAT_MALLOC((n - 1) * sizeof(mat_elem_t));
 
   // Reduce to tridiagonal form
-  mat__tridiag_sym_(A, diag, offdiag);
+  mat_elem_t s = mat__tridiag_sym_(A, diag, offdiag);
 
   // QR iteration on tridiagonal matrix
   mat__tridiag_qr_iter_(diag, offdiag, n, NULL, 0);
 
   // Copy eigenvalues to output
   memcpy(out->data, diag, n * sizeof(mat_elem_t));
+  mat__eig_unscale_(out, s);
 
   MAT_FREE(offdiag);
   MAT_FREE(diag);
@@ -9183,9 +9234,9 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
 
   // Handle 2x2 case directly
   if (n == 2) {
-    mat_elem_t a = MAT_AT(A, 0, 0);
-    mat_elem_t b = MAT_AT(A, 0, 1);
-    mat_elem_t d = MAT_AT(A, 1, 1);
+    mat_elem_t M[4];
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
+    mat_elem_t a = M[0], b = M[2], d = M[3];
 
     mat_elem_t trace = a + d;
     mat_elem_t disc = (a - d) * (a - d) + 4 * b * b;
@@ -9196,7 +9247,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
     mat_elem_t lambda_large = (trace + sqrt_disc) / 2;
 
     // Compute eigenvectors (column 0 for small eigenvalue, column 1 for large)
-    if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
+    if (MAT_FABS(b) > MAT_EIG_2X2_TOL * (MAT_FABS(a) + MAT_FABS(d))) {
       mat_elem_t v1_x, v2_x;
       mat__eig_2x2_diffs_(a - d, b * b, sqrt_disc, &v2_x, &v1_x);
 
@@ -9224,6 +9275,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
 
     eigenvalues->data[0] = lambda_small;
     eigenvalues->data[1] = lambda_large;
+    mat__eig_unscale_(eigenvalues, s);
     return;
   }
 
@@ -9234,7 +9286,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
   mat_elem_t *v = (mat_elem_t *)MAT_MALLOC(n * sizeof(mat_elem_t));
   mat_elem_t *p = (mat_elem_t *)MAT_MALLOC(n * sizeof(mat_elem_t));
 
-  memcpy(W, A->data, n * n * sizeof(mat_elem_t));
+  mat_elem_t s = mat__eig_scale_(W, A);
 
   // Initialize V to identity (will accumulate Q)
   memset(V->data, 0, n * n * sizeof(mat_elem_t));
@@ -9255,6 +9307,7 @@ MAT_INTERNAL_STATIC void mat__eigen_sym_scalar_(Mat *V, Vec *eigenvalues, const 
 
   // Copy eigenvalues
   memcpy(eigenvalues->data, diag, n * sizeof(mat_elem_t));
+  mat__eig_unscale_(eigenvalues, s);
 
   // Sort eigenvalues ascending and permute eigenvectors
   for (size_t i = 0; i < n - 1; i++) {
@@ -9311,10 +9364,9 @@ MAT_INTERNAL_STATIC void mat__eigvals_scalar_(Vec *out, const Mat *A) {
   }
 
   if (n == 2) {
-    mat_elem_t a = MAT_AT(A, 0, 0);
-    mat_elem_t b = MAT_AT(A, 0, 1);
-    mat_elem_t c = MAT_AT(A, 1, 0);
-    mat_elem_t d = MAT_AT(A, 1, 1);
+    mat_elem_t M[4];
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
+    mat_elem_t a = M[0], b = M[2], c = M[1], d = M[3];
 
     mat_elem_t trace = a + d;
     mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
@@ -9328,11 +9380,13 @@ MAT_INTERNAL_STATIC void mat__eigvals_scalar_(Vec *out, const Mat *A) {
       out->data[0] = trace / 2;
       out->data[1] = trace / 2;
     }
+    mat__eig_unscale_(out, s);
     return;
   }
 
   // Copy A to working matrix H
-  Mat *H = mat_rdeep_copy(A);
+  Mat *H = mat_copy(A);
+  mat_elem_t s = mat__eig_scale_(H->data, A);
 
   // Reduce to upper Hessenberg form
   mat__hessenberg_(H, NULL, 0);
@@ -9345,6 +9399,7 @@ MAT_INTERNAL_STATIC void mat__eigvals_scalar_(Vec *out, const Mat *A) {
     mat_fill(out, NAN);
   }
 
+  mat__eig_unscale_(out, s);
   MAT_FREE_MAT(H);
 }
 
@@ -9381,13 +9436,13 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
   }
 
   if (n == 2) {
-    mat_elem_t a = MAT_AT(A, 0, 0);
-    mat_elem_t b = MAT_AT(A, 0, 1);
-    mat_elem_t c = MAT_AT(A, 1, 0);
-    mat_elem_t d = MAT_AT(A, 1, 1);
+    mat_elem_t M[4];
+    mat_elem_t s = mat__eig_scale_2x2_(M, A);
+    mat_elem_t a = M[0], b = M[2], c = M[1], d = M[3];
 
     mat_elem_t trace = a + d;
     mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
+    mat_elem_t tol = MAT_EIG_2X2_TOL * (MAT_FABS(a) + MAT_FABS(b) + MAT_FABS(c) + MAT_FABS(d));
 
     if (disc >= 0) {
       // Real eigenvalues
@@ -9400,7 +9455,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
       // Eigenvectors: (A - λI) * v = 0
       // For λ1: if c != 0, v = [λ1 - d, c], else v = [b, λ1 - a] or [1, 0]
       mat_elem_t x1, x2;
-      if (MAT_FABS(c) > MAT_DEFAULT_EPSILON) {
+      if (MAT_FABS(c) > tol) {
         mat__eig_2x2_diffs_(a - d, b * c, sqrt_disc, &x1, &x2);
         mat_elem_t norm1 = MAT_SQRT(x1 * x1 + c * c);
         MAT_SET(V, 0, 0, x1 / norm1);
@@ -9408,7 +9463,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
         mat_elem_t norm2 = MAT_SQRT(x2 * x2 + c * c);
         MAT_SET(V, 0, 1, x2 / norm2);
         MAT_SET(V, 1, 1, c / norm2);
-      } else if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
+      } else if (MAT_FABS(b) > tol) {
         mat__eig_2x2_diffs_(d - a, b * c, sqrt_disc, &x1, &x2);
         mat_elem_t norm1 = MAT_SQRT(b * b + x1 * x1);
         MAT_SET(V, 0, 0, b / norm1);
@@ -9449,11 +9504,13 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
         MAT_SET(V, 1, 1, im / norm);
       }
     }
+    mat__eig_unscale_(eigenvalues, s);
     return;
   }
 
   // Copy A to working matrix H
-  Mat *H = mat_rdeep_copy(A);
+  Mat *H = mat_copy(A);
+  mat_elem_t s = mat__eig_scale_(H->data, A);
 
   // Initialize Q to identity for accumulating Hessenberg transformations
   Mat *Q = mat_mat(n, n);
@@ -9474,6 +9531,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
 
   // Extract eigenvalues from quasi-triangular Schur form H
   mat__extract_eigvals_(eigenvalues, H, 0, n - 1);
+  mat__eig_unscale_(eigenvalues, s);
 
   // Compute eigenvectors of Schur form H
   Mat *Y = mat_mat(n, n);
