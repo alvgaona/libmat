@@ -62,4 +62,4 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Test with ASan and UBSan
-        run: make check CFLAGS="-march=${{ matrix.arch }} -fsanitize=address,undefined -g -Wall -Wextra -I."
+        run: make check CFLAGS="-march=${{ matrix.arch }} -fsanitize=address,undefined -fno-sanitize-recover=all -g -Wall -Wextra -I."
