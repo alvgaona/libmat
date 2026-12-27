@@ -90,12 +90,31 @@ static void test_det_4x4(void) {
     TEST_END();
 }
 
+static void test_det_row_swaps(void) {
+    TEST_BEGIN("det_row_swaps");
+
+    // The identity with its rows shifted by one, which takes n - 1 swaps
+    for (size_t n = 49; n <= 50; n++) {
+        Mat *A = mat_mat(n, n);
+        for (size_t i = 0; i < n; i++) {
+            mat_set_at(A, i, (i + 1) % n, 1);
+        }
+
+        CHECK_FLOAT_EQ(mat_det(A), n % 2 == 0 ? -1.0f : 1.0f);
+
+        mat_free_mat(A);
+    }
+
+    TEST_END();
+}
+
 int main(void) {
     test_det_2x2();
     test_det_3x3();
     test_det_identity();
     test_det_singular();
     test_det_4x4();
+    test_det_row_swaps();
 
     TEST_SUMMARY();
 }

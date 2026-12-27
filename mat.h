@@ -4492,40 +4492,79 @@ MATDEF void mat_qr_r(const Mat *A, Mat *R) {
   MAT_FREE(v_data);
 }
 
-// Blocked partial pivoting LU (P * A = L * U)
-// Uses cache-friendly blocking; compiler auto-vectorizes inner loops
-#define MAT_PLU_BLOCK_SIZE 24
+#define MAT_PLU_BLOCK_SIZE 16 // must be a power of two
+// The last block can be larger, because updating only a few columns is slow
+#define MAT_PLU_LAST_BLOCK_SIZE 24
+
+// Swaps row k with row pivots[k - from] for each k in [from, to). Goes one
+// column at a time because the elements of a row are far apart
+MAT_INTERNAL_STATIC void mat__swap_rows_(mat_elem_t *A, size_t lda, size_t cols,
+                                         const size_t *pivots, size_t from,
+                                         size_t to) {
+  for (size_t j = 0; j < cols; j++) {
+    mat_elem_t *col = &A[j * lda];
+    for (size_t k = from; k < to; k++) {
+      mat_elem_t tmp = col[k];
+      col[k] = col[pivots[k - from]];
+      col[pivots[k - from]] = tmp;
+    }
+  }
+}
+
+// Solves L * X = B in place, L unit lower triangular. B is n x nrhs and n must
+// be a multiple of MAT_PLU_BLOCK_SIZE
+MAT_INTERNAL_STATIC void mat__trsm_lower_unit_(mat_elem_t *B, size_t ldb,
+                                               const mat_elem_t *L, size_t ldl,
+                                               size_t n, size_t nrhs) {
+  enum { NB = MAT_PLU_BLOCK_SIZE };
+
+  for (size_t kb = 0; kb < n; kb += NB) {
+    // A copy with zeros in the upper triangle, so that every axpy below has the
+    // same length and uses whole vectors
+    mat_elem_t block[NB][NB] = {{0}};
+    for (size_t j = 0; j < NB; j++)
+      for (size_t i = j + 1; i < NB; i++)
+        block[j][i] = L[(kb + j) * ldl + kb + i];
+
+    for (size_t c = 0; c < nrhs; c++) {
+      mat_elem_t *x = &B[c * ldb + kb];
+      for (size_t j = 0; j < NB - 1; j++)
+        mat__axpy_kernel(x, -x[j], block[j], NB);
+    }
+
+    size_t end = kb + NB;
+    if (end < n) {
+      mat__gemm_strided_(&B[end], ldb, -1, &L[kb * ldl + end], ldl,
+                         MAT_NO_TRANS, &B[kb], ldb, MAT_NO_TRANS, n - end, NB,
+                         nrhs, 1);
+    }
+  }
+}
 
 // Column-major blocked partial pivoting LU (P * A = L * U)
-// Uses delayed pivoting: swap panel columns during factorization,
-// then bulk-apply swaps to trailing columns before GEMM
+// Factors a block of full-height columns, then uses the k columns before `end`
+// to update the k after it. k is the largest power of two that divides `end`,
+// so the updates are those of a recursive LU and most of them are large
 MAT_INTERNAL_STATIC int mat__plu_blocked_(Mat *M, Perm *p) {
   size_t n = M->rows;
   mat_elem_t *data = M->data;
   size_t *row_perm = p->data;
   int swap_count = 0;
 
-  size_t pivot_rows[MAT_PLU_BLOCK_SIZE];
+  size_t pivots[MAT_PLU_LAST_BLOCK_SIZE];
 
-  for (size_t kb = 0; kb < n; kb += MAT_PLU_BLOCK_SIZE) {
-    size_t k_end = (kb + MAT_PLU_BLOCK_SIZE < n) ? kb + MAT_PLU_BLOCK_SIZE : n;
-    size_t block_k = k_end - kb;
+  for (size_t kb = 0, end; kb < n; kb = end) {
+    end = n - kb > MAT_PLU_LAST_BLOCK_SIZE ? kb + MAT_PLU_BLOCK_SIZE : n;
+    int swaps_before = swap_count;
 
-    // Panel factorization with delayed pivoting
-    for (size_t k = kb; k < k_end && k < n - 1; k++) {
+    for (size_t k = kb; k < end; k++) {
       // Find pivot in column k (column is contiguous in col-major)
       mat_elem_t *col_k = &data[k * n];
       size_t pivot_row = k + mat__iamax(&col_k[k], n - k, NULL);
-      pivot_rows[k - kb] = pivot_row;
+      pivots[k - kb] = pivot_row;
 
-      // Swap rows only in columns 0:k_end (panel + already factored)
       if (pivot_row != k) {
-        for (size_t j = 0; j < k_end; j++) {
-          mat_elem_t *col_j = &data[j * n];
-          mat_elem_t tmp = col_j[k];
-          col_j[k] = col_j[pivot_row];
-          col_j[pivot_row] = tmp;
-        }
+        mat__swap_rows_(&data[kb * n], n, end - kb, &pivot_row, k, k + 1);
         size_t tmp = row_perm[k];
         row_perm[k] = row_perm[pivot_row];
         row_perm[pivot_row] = tmp;
@@ -4541,48 +4580,32 @@ MAT_INTERNAL_STATIC int mat__plu_blocked_(Mat *M, Perm *p) {
       // Scale L column (contiguous)
       mat__scal_kernel(&col_k[k + 1], pivot_inv, n - (k + 1));
 
-      // Update panel columns k+1:k_end for all rows below k
-      for (size_t j = k + 1; j < k_end; j++) {
+      // Update the rest of the block for all rows below k
+      for (size_t j = k + 1; j < end; j++) {
         mat_elem_t *col_j = &data[j * n];
         mat__axpy_kernel(&col_j[k + 1], -col_j[k], &col_k[k + 1], n - (k + 1));
       }
     }
 
-    // Apply delayed pivots to trailing columns and compute U12
-    if (k_end < n) {
-      // 1. Apply panel pivots to trailing columns
-      for (size_t k = kb; k < k_end && k < n - 1; k++) {
-        size_t pivot_row = pivot_rows[k - kb];
-        if (pivot_row != k) {
-          for (size_t j = k_end; j < n; j++) {
-            mat_elem_t *col_j = &data[j * n];
-            mat_elem_t tmp = col_j[k];
-            col_j[k] = col_j[pivot_row];
-            col_j[pivot_row] = tmp;
-          }
-        }
-      }
+    // Swap the same rows in the columns outside of the block
+    if (swap_count != swaps_before) {
+      mat__swap_rows_(data, n, kb, pivots, kb, end);
+      mat__swap_rows_(&data[end * n], n, n - end, pivots, kb, end);
+    }
 
-      // 2. TRSM: Solve L11 * U12 = A12 - SIMD
-      for (size_t k = kb; k < k_end; k++) {
-        mat_elem_t *col_k = &data[k * n];
-        for (size_t j = k_end; j < n; j++) {
-          mat_elem_t *col_j = &data[j * n];
-          mat__axpy_kernel(&col_j[k + 1], -col_j[k], &col_k[k + 1], k_end - (k + 1));
-        }
-      }
+    if (end < n) {
+      size_t k = end & (~end + 1);
+      size_t start = end - k;
+      size_t rest = n - end;
+      // The last block can reach a few columns past end + k
+      size_t past = MAT_PLU_LAST_BLOCK_SIZE - MAT_PLU_BLOCK_SIZE;
+      size_t cols = k + past < rest ? k : rest;
+      mat_elem_t *A12 = &data[end * n + start];
 
-      // 3. GEMM: A22 -= L21 * U12
-      size_t trail_m = n - k_end;
-      size_t trail_n = n - k_end;
-
-      mat__gemm_strided_(
-          &data[k_end * n + k_end], n,
-          -1.0f,
-          &data[kb * n + k_end], n, MAT_NO_TRANS,
-          &data[k_end * n + kb], n, MAT_NO_TRANS,
-          trail_m, block_k, trail_n,
-          1.0f);
+      // U12 = L11^-1 * A12, then A22 -= L21 * U12
+      mat__trsm_lower_unit_(A12, n, &data[start * n + start], n, k, cols);
+      mat__gemm_strided_(&data[end * n + end], n, -1, &data[start * n + end], n,
+                         MAT_NO_TRANS, A12, n, MAT_NO_TRANS, rest, k, cols, 1);
     }
   }
 
@@ -4979,26 +5002,25 @@ MATDEF void mat_solve(Vec *x, const Mat *A, const Vec *b) {
 
   size_t n = A->rows;
 
-  Mat *L = mat_mat(n, n);
-  Mat *U = mat_mat(n, n);
+  // L (below the diagonal) and U share one matrix
+  Mat *LU = mat_rdeep_copy(A);
   Perm *p = mat_perm(n);
   Vec *pb = mat_vec(n);
-  Vec *z = mat_vec(n);
 
-  mat_plu(A, L, U, p);
+  mat_perm_identity(p);
+  mat__plu_blocked_(LU, p);
 
   for (size_t i = 0; i < n; i++) {
     pb->data[i] = b->data[p->data[i]];
   }
 
-  mat_solve_tril_unit(z, L, pb);
-  mat_solve_triu(x, U, z);
+  // Each solve reads only its own triangle
+  mat_solve_tril_unit(x, LU, pb);
+  mat_solve_triu(x, LU, x);
 
-  MAT_FREE_MAT(L);
-  MAT_FREE_MAT(U);
+  MAT_FREE_MAT(LU);
   MAT_FREE_PERM(p);
   MAT_FREE_MAT(pb);
-  MAT_FREE_MAT(z);
 }
 
 MATDEF int mat_solve_spd(Vec *x, const Mat *A, const Vec *b) {
@@ -6280,40 +6302,6 @@ MATDEF int mat_chol(const Mat *A, Mat *L) {
 #endif
 }
 
-// Blocked TRSM: solve L*X = B where L is unit lower triangular (column-major)
-// X overwrites B in place. L is n×n, B is n×nrhs
-MAT_INTERNAL_STATIC void mat__trsm_lower_unit_(mat_elem_t *B, size_t ldb,
-                                                const mat_elem_t *L, size_t ldl,
-                                                size_t n, size_t nrhs) {
-  const size_t NB = 64;  // Block size
-
-  for (size_t kb = 0; kb < n; kb += NB) {
-    size_t k_end = (kb + NB < n) ? kb + NB : n;
-    size_t block_k = k_end - kb;
-
-    // Solve diagonal block: L11 * X1 = B1 (unit lower triangular)
-    for (size_t j = 0; j < nrhs; j++) {
-      mat_elem_t *Bj = &B[j * ldb];
-      for (size_t i = kb; i < k_end; i++) {
-        mat_elem_t sum = Bj[i];
-        for (size_t kk = kb; kk < i; kk++) {
-          sum -= L[kk * ldl + i] * Bj[kk];
-        }
-        Bj[i] = sum;
-      }
-    }
-
-    // Update trailing rows: B2 -= L21 * X1
-    if (k_end < n) {
-      size_t trail_m = n - k_end;
-      mat__gemm_strided_(&B[k_end], ldb, -1.0f,
-                        &L[kb * ldl + k_end], ldl, MAT_NO_TRANS,
-                        &B[kb], ldb, MAT_NO_TRANS,
-                        trail_m, block_k, nrhs, 1.0f);
-    }
-  }
-}
-
 // Blocked TRSM: solve U*X = B where U is upper triangular (column-major)
 // X overwrites B in place. U is n×n, B is n×nrhs
 MAT_INTERNAL_STATIC void mat__trsm_upper_(mat_elem_t *B, size_t ldb,
@@ -6415,20 +6403,19 @@ MATDEF mat_elem_t mat_det(const Mat *A) {
   MAT_ASSERT_SQUARE(A);
   size_t n = A->rows;
 
-  Mat *L = mat_mat(n, n);
-  Mat *U = mat_mat(n, n);
+  Mat *LU = mat_rdeep_copy(A);
   Perm *p = mat_perm(n);
 
-  int swaps = mat_plu(A, L, U, p);
+  mat_perm_identity(p);
+  int swaps = mat__plu_blocked_(LU, p);
 
   // det = (-1)^swaps * product of U diagonal
   mat_elem_t det = (swaps % 2 == 0) ? 1 : -1;
   for (size_t i = 0; i < n; i++) {
-    det *= U->data[i * n + i];
+    det *= LU->data[i * n + i];
   }
 
-  MAT_FREE_MAT(L);
-  MAT_FREE_MAT(U);
+  MAT_FREE_MAT(LU);
   MAT_FREE_PERM(p);
 
   return det;

@@ -118,6 +118,43 @@ static void test_plu_random(size_t n, const char *name, mat_elem_t tol) {
     TEST_END();
 }
 
+static void test_plu_row_swaps(void) {
+    TEST_BEGIN("plu_row_swaps");
+
+    // No large diagonal, so most columns need a swap. Sizes around the block sizes
+    size_t sizes[] = {15, 16, 17, 24, 25, 33, 40, 64, 100, 200};
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        size_t n = sizes[s];
+        Mat *A = mat_mat(n, n);
+        for (size_t i = 0; i < n * n; i++) {
+            A->data[i] = (mat_elem_t)(rand() % 1000) / 100.0f - 5.0f;
+        }
+
+        Mat *L = mat_mat(n, n);
+        Mat *U = mat_mat(n, n);
+        Perm *p = mat_perm(n);
+
+        mat_plu(A, L, U, p);
+
+        Mat *PA = mat_mat(n, n);
+        apply_row_perm(PA, A, p);
+        Mat *LU = mat_rmul(L, U);
+
+        CHECK(mat_equals_tol(PA, LU, 1e-3f));
+        // The pivot is the largest entry, so nothing in L is above 1
+        CHECK_FLOAT_EQ_TOL(mat_norm_max(L), 1.0f, 1e-6f);
+
+        mat_free_mat(A);
+        mat_free_mat(L);
+        mat_free_mat(U);
+        mat_free_mat(PA);
+        mat_free_mat(LU);
+        mat_free_perm(p);
+    }
+
+    TEST_END();
+}
+
 static void test_det_consistency(void) {
     TEST_BEGIN("det_consistency");
 
@@ -162,6 +199,7 @@ int main(void) {
     test_plu_random(10, "plu_random_10x10", 1e-4f);
     test_plu_random(50, "plu_random_50x50", 1e-4f);
     test_plu_random(100, "plu_random_100x100", 1e-3f);
+    test_plu_row_swaps();
     test_det_consistency();
 
     TEST_SUMMARY();
