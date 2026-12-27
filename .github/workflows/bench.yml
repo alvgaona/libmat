@@ -7,7 +7,7 @@ on:
     paths:
       - .github/bench-summary.jq
       - .github/workflows/bench.yml
-      - Makefile
+      - mat.h
       - tests/bench/compare/**
       - zap.h
 
