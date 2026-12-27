@@ -7792,7 +7792,7 @@ MAT_INTERNAL_STATIC void mat__hessenberg_(Mat *A, mat_elem_t *Q, size_t ldq) {
 // Reference: Golub & Van Loan, "Matrix Computations", Algorithm 7.5.1
 // If Z is provided, accumulate transformations: Z = Z * (product of rotations)
 // The shifts come from the bottom 2x2 block. If exceptional is set they are
-// arbitrary ones of the same size instead, for when the usual ones make no progress.
+// moved away from its eigenvalues, for when the usual ones make no progress.
 MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi, int exceptional,
                                         mat_elem_t *Z, size_t ldz) {
   size_t n = H->rows;
@@ -7842,11 +7842,20 @@ MAT_INTERNAL_STATIC void mat__qr_step_(Mat *H, size_t lo, size_t hi, int excepti
   mat_elem_t d = MAT_AT(H, hi, hi);
 
   if (exceptional) {
-    // The same ones as in LAPACK
-    cc = MAT_FABS(cc) + MAT_FABS(MAT_AT(H, hi - 1, hi - 2));
-    d += (mat_elem_t)0.75 * cc;
-    a = d;
-    b = (mat_elem_t)-0.4375 * cc;
+    mat_elem_t coupling = MAT_FABS(MAT_AT(H, hi - 1, hi - 2));
+    if ((a - d) * (a - d) + 4 * b * cc < 0) {
+      // Two blocks with nearly the same complex pair only separate if the
+      // shifts are about as far from the pair as the coupling is large
+      a += (mat_elem_t)0.75 * coupling;
+      d += (mat_elem_t)0.75 * coupling;
+      cc += (cc < 0) ? -coupling : coupling;
+    } else {
+      // The same ones as in LAPACK
+      cc = MAT_FABS(cc) + coupling;
+      d += (mat_elem_t)0.75 * cc;
+      a = d;
+      b = (mat_elem_t)-0.4375 * cc;
+    }
   }
 
   mat_elem_t h00 = MAT_AT(H, lo, lo);

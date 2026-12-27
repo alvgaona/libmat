@@ -298,6 +298,26 @@ void test_eigvals_zero_diagonal(void) {
     TEST_END();
 }
 
+void test_eigvals_coupled_rotations(void) {
+    TEST_BEGIN("mat_eigvals for two equal rotations with a tiny coupling");
+    // Skew-symmetric, so the real parts are all 0. Which couplings get the usual
+    // shifts stuck depends on the rounding, so try many.
+    Vec *eig = mat_vec(4);
+    for (mat_elem_t d = 1e-3f; d > MAT_DEFAULT_EPSILON / 1000; d *= 0.95f) {
+        Mat *A = mat_from(4, 4, (mat_elem_t[]){
+            0, -1, 0, 0,
+            1, 0, -d, 0,
+            0, d, 0, -1,
+            0, 0, 1, 0
+        });
+        mat_eigvals(eig, A);
+        for (size_t i = 0; i < 4; i++) CHECK_FLOAT_EQ_TOL(eig->data[i], 0.0f, 1e-5f);
+        mat_free_mat(A);
+    }
+    mat_free_mat(eig);
+    TEST_END();
+}
+
 void test_eigvals_small_block(void) {
     TEST_BEGIN("mat_eigvals with a block much smaller than the rest");
     // The products of the entries of s * [2 1 0; 1 2 1; 0 1 2] are below MAT_DEFAULT_EPSILON
@@ -1446,6 +1466,7 @@ int main(void) {
     test_eigvals_non_symmetric();
     test_eigvals_stuck_shift();
     test_eigvals_zero_diagonal();
+    test_eigvals_coupled_rotations();
     test_eigvals_small_block();
     test_eigvals_all_3x3();
     test_eigvals_no_convergence();
