@@ -8389,157 +8389,187 @@ MAT_INTERNAL_STATIC size_t mat__extract_eigvals_(Vec *out, const Mat *H,
   return count;
 }
 
+// Whether rows and columns k, k+1 of quasi-upper-triangular T are a 2x2 block
+MAT_INTERNAL_STATIC int mat__is_2x2_block_(const Mat *T, size_t k) {
+  if (k + 1 >= T->rows) return 0;
+  mat_elem_t diag_sum = MAT_FABS(MAT_AT(T, k, k)) + MAT_FABS(MAT_AT(T, k + 1, k + 1));
+  return MAT_FABS(MAT_AT(T, k + 1, k)) > MAT_DEFAULT_EPSILON * diag_sum;
+}
+
+// Rotate each 2x2 block of H that has real eigenvalues into two 1x1 blocks, the
+// larger eigenvalue first. Only complex pairs stay 2x2.
+// Accumulates the rotations: Z = Z * G^T
+MAT_INTERNAL_STATIC void mat__split_real_blocks_(Mat *H, mat_elem_t *Z, size_t ldz) {
+  size_t n = H->rows;
+  for (size_t k = 0; k + 1 < n; k++) {
+    if (!mat__is_2x2_block_(H, k)) continue;
+
+    mat_elem_t a = MAT_AT(H, k, k);
+    mat_elem_t b = MAT_AT(H, k, k + 1);
+    mat_elem_t c = MAT_AT(H, k + 1, k);
+    mat_elem_t d = MAT_AT(H, k + 1, k + 1);
+    mat_elem_t disc = (a - d) * (a - d) + 4 * b * c;
+    if (disc < 0) {
+      k++;
+      continue;
+    }
+
+    // [x1, c] is the eigenvector for the larger eigenvalue
+    mat_elem_t x1, x2, cs, sn;
+    mat__eig_2x2_diffs_(a - d, b * c, MAT_SQRT(disc), &x1, &x2);
+    mat__givens_(x1, c, &cs, &sn);
+    mat__givens_rows_(H->data, n, k, k + 1, k, n, cs, sn);
+    mat__givens_cols_(H->data, n, k + 2, k, k + 1, cs, sn);
+    mat__givens_cols_(Z, ldz, n, k, k + 1, cs, sn);
+    MAT_SET(H, k + 1, k, 0);
+  }
+}
+
+// Complex division (*re + i*im) /= (den_re + i*den_im) with Smith's method.
+// A denominator below min is replaced by min to avoid dividing by zero.
+MAT_INTERNAL_STATIC void mat__complex_div_(mat_elem_t *re, mat_elem_t *im,
+                                            mat_elem_t den_re, mat_elem_t den_im,
+                                            mat_elem_t min) {
+  if (MAT_FABS(den_re) < min && MAT_FABS(den_im) < min) {
+    den_re = min;
+    den_im = 0;
+  }
+  mat_elem_t x = *re, y = *im;
+  if (MAT_FABS(den_re) >= MAT_FABS(den_im)) {
+    mat_elem_t t = den_im / den_re;
+    mat_elem_t den = den_re + den_im * t;
+    *re = (x + y * t) / den;
+    *im = (y - x * t) / den;
+  } else {
+    mat_elem_t t = den_re / den_im;
+    mat_elem_t den = den_re * t + den_im;
+    *re = (x * t + y) / den;
+    *im = (y * t - x) / den;
+  }
+}
+
+// Finish and normalize the eigenvector y of T for the eigenvalue re + i*im.
+// On entry y[k:len] is known and y[0:k] = -T[0:k, k:len] * y[k:len].
+// y_im is NULL for a real eigenvalue.
+MAT_INTERNAL_STATIC void mat__trevc_solve_(const Mat *T, size_t k, size_t len,
+                                            mat_elem_t re, mat_elem_t im,
+                                            mat_elem_t *y_re, mat_elem_t *y_im) {
+  size_t n = T->rows;
+
+  // Solve (T[0:k, 0:k] - (re + i*im)*I) * x = y[0:k] in place, one diagonal block at a time
+  for (size_t j = k; j > 0;) {
+    size_t size = (j > 1 && mat__is_2x2_block_(T, j - 2)) ? 2 : 1;
+    j -= size;
+
+    mat_elem_t p[2], q[2] = {0, 0};
+    for (size_t i = 0; i < size; i++) {
+      p[i] = y_re[j + i];
+      if (y_im) q[i] = y_im[j + i];
+    }
+
+    mat_elem_t a = MAT_AT(T, j, j) - re;
+    if (size == 1) {
+      mat__complex_div_(&p[0], &q[0], a, -im, MAT_DEFAULT_EPSILON);
+    } else {
+      // Cramer's rule for [[a - i*im, b], [c, d - i*im]] * x = p + i*q
+      mat_elem_t b = MAT_AT(T, j, j + 1);
+      mat_elem_t c = MAT_AT(T, j + 1, j);
+      mat_elem_t d = MAT_AT(T, j + 1, j + 1) - re;
+      mat_elem_t det_re = a * d - im * im - b * c;
+      mat_elem_t det_im = -im * (a + d);
+      mat_elem_t p0 = p[0], q0 = q[0];
+      p[0] = d * p0 + im * q0 - b * p[1];
+      q[0] = d * q0 - im * p0 - b * q[1];
+      mat_elem_t p1 = a * p[1] + im * q[1] - c * p0;
+      mat_elem_t q1 = a * q[1] - im * p[1] - c * q0;
+      p[1] = p1;
+      q[1] = q1;
+      for (size_t i = 0; i < 2; i++) {
+        mat__complex_div_(&p[i], &q[i], det_re, det_im,
+                          MAT_DEFAULT_EPSILON * MAT_DEFAULT_EPSILON);
+      }
+    }
+
+    // Keep the entries small, they can overflow when eigenvalues repeat
+    mat_elem_t largest = 0;
+    for (size_t i = 0; i < size; i++) {
+      if (MAT_FABS(p[i]) > largest) largest = MAT_FABS(p[i]);
+      if (MAT_FABS(q[i]) > largest) largest = MAT_FABS(q[i]);
+    }
+    if (largest > 1 / MAT_DEFAULT_EPSILON) {
+      mat_elem_t scale = 1 / largest;
+      mat__scal_kernel(y_re, scale, len);
+      if (y_im) mat__scal_kernel(y_im, scale, len);
+      for (size_t i = 0; i < size; i++) {
+        p[i] *= scale;
+        q[i] *= scale;
+      }
+    }
+
+    for (size_t i = 0; i < size; i++) {
+      const mat_elem_t *col = &T->data[(j + i) * n];
+      y_re[j + i] = p[i];
+      mat__axpy_kernel(y_re, -p[i], col, j);
+      if (y_im) {
+        y_im[j + i] = q[i];
+        mat__axpy_kernel(y_im, -q[i], col, j);
+      }
+    }
+  }
+
+  // The real and imaginary parts share one norm
+  mat_elem_t norm_sq = mat__dot_kernel(y_re, y_re, len);
+  if (y_im) norm_sq += mat__dot_kernel(y_im, y_im, len);
+  mat_elem_t scale = 1 / MAT_SQRT(norm_sq);
+  mat__scal_kernel(y_re, scale, len);
+  if (y_im) mat__scal_kernel(y_im, scale, len);
+}
+
 // Compute eigenvectors from quasi-upper-triangular Schur form T.
 // T is n x n, V is n x n output (eigenvectors as columns).
-// For 1x1 blocks (real eigenvalue): solve (T - λI) * y = 0 by back-substitution.
-// For 2x2 blocks (complex pair): compute real/imag parts of eigenvector.
+// The 2x2 blocks of T must be complex pairs, see mat__split_real_blocks_.
 // Output: V[:, k] = eigenvector for eigenvalue at position k.
 //         For complex pairs at k, k+1: V[:, k] = real part, V[:, k+1] = imag part.
 MAT_INTERNAL_STATIC void mat__trevc_(Mat *V, const Mat *T) {
   size_t n = T->rows;
-  mat_elem_t *Vd = V->data;
+  memset(V->data, 0, n * n * sizeof(mat_elem_t));
 
-  // Initialize V to zero
-  memset(Vd, 0, n * n * sizeof(mat_elem_t));
-
-  // Work through diagonal blocks
   for (size_t k = 0; k < n;) {
-    // Check if this is a 2x2 block
-    int is_2x2 = 0;
-    if (k + 1 < n) {
-      mat_elem_t sub = MAT_AT(T, k + 1, k);
-      mat_elem_t diag_sum = MAT_FABS(MAT_AT(T, k, k)) + MAT_FABS(MAT_AT(T, k + 1, k + 1));
-      if (MAT_FABS(sub) >= MAT_DEFAULT_EPSILON * diag_sum) {
-        is_2x2 = 1;
-      }
-    }
+    const mat_elem_t *T0 = &T->data[k * n];
+    mat_elem_t *y_re = &V->data[k * n];
 
-    if (!is_2x2) {
-      // 1x1 block: real eigenvalue λ = T[k,k]
-      mat_elem_t lambda = MAT_AT(T, k, k);
-      mat_elem_t *y = &Vd[k * n];  // Column k of V
-
-      // Set y[k] = 1
-      y[k] = 1.0;
-
-      // Back-solve: for j = k-1 down to 0
-      // y[j] = -sum(T[j,l] * y[l] for l=j+1..k) / (T[j,j] - λ)
-      for (size_t j_idx = 0; j_idx < k; j_idx++) {
-        size_t j = k - 1 - j_idx;  // j = k-1, k-2, ..., 0
-        mat_elem_t sum = 0;
-        for (size_t l = j + 1; l <= k; l++) {
-          sum += MAT_AT(T, j, l) * y[l];
-        }
-        mat_elem_t denom = MAT_AT(T, j, j) - lambda;
-        if (MAT_FABS(denom) < MAT_DEFAULT_EPSILON) {
-          denom = MAT_DEFAULT_EPSILON;  // Avoid division by zero
-        }
-        y[j] = -sum / denom;
-      }
-
-      // Normalize
-      mat_elem_t norm = 0;
-      for (size_t i = 0; i <= k; i++) {
-        norm += y[i] * y[i];
-      }
-      norm = MAT_SQRT(norm);
-      if (norm > MAT_DEFAULT_EPSILON) {
-        for (size_t i = 0; i <= k; i++) {
-          y[i] /= norm;
-        }
-      }
-
+    if (!mat__is_2x2_block_(T, k)) {
+      y_re[k] = 1;
+      mat__axpy_kernel(y_re, -1, T0, k);
+      mat__trevc_solve_(T, k, k + 1, T0[k], 0, y_re, NULL);
       k++;
-    } else {
-      // 2x2 block: complex conjugate eigenvalues
-      // [[a, b], [c, d]] with eigenvalues (a+d)/2 ± i*sqrt(bc - ((a-d)/2)^2)
-      mat_elem_t a = MAT_AT(T, k, k);
-      mat_elem_t b = MAT_AT(T, k, k + 1);
-      mat_elem_t c = MAT_AT(T, k + 1, k);
-      mat_elem_t d = MAT_AT(T, k + 1, k + 1);
-
-      mat_elem_t re = (a + d) / 2;  // Real part of eigenvalue
-      mat_elem_t disc = (a - d) * (a - d) / 4 + b * c;
-      mat_elem_t im = MAT_SQRT(MAT_FABS(-disc));  // Imaginary part
-
-      // For complex eigenvalue λ = re + i*im, eigenvector [p + i*q] satisfies:
-      // (T - λI) * (p + i*q) = 0
-      // This gives us two real equations we can solve.
-      // For the 2x2 block, eigenvector is [1, (λ-a)/b] or [-(λ-d)/c, 1]
-      // With λ = re + i*im, we get (p, q) for real and imaginary parts.
-
-      mat_elem_t *y_re = &Vd[k * n];        // Real part in column k
-      mat_elem_t *y_im = &Vd[(k + 1) * n];  // Imag part in column k+1
-
-      // Simple eigenvector for 2x2: take [1, (re-a)/b + i*(im/b)]
-      if (MAT_FABS(b) > MAT_DEFAULT_EPSILON) {
-        y_re[k] = 1.0;
-        y_im[k] = 0.0;
-        y_re[k + 1] = (re - a) / b;
-        y_im[k + 1] = im / b;
-      } else if (MAT_FABS(c) > MAT_DEFAULT_EPSILON) {
-        y_re[k] = (re - d) / (-c);
-        y_im[k] = im / (-c);
-        y_re[k + 1] = 1.0;
-        y_im[k + 1] = 0.0;
-      } else {
-        // Degenerate case
-        y_re[k] = 1.0;
-        y_im[k] = 0.0;
-        y_re[k + 1] = 0.0;
-        y_im[k + 1] = 1.0;
-      }
-
-      // Back-solve for the rest of the matrix
-      // Solve (T[0:k, 0:k] - re*I) * p - im * q = -T[0:k, k:k+2] * [p_k; p_{k+1}]
-      // and   im * p + (T[0:k, 0:k] - re*I) * q = -T[0:k, k:k+2] * [q_k; q_{k+1}]
-      for (size_t j_idx = 0; j_idx < k; j_idx++) {
-        size_t j = k - 1 - j_idx;
-
-        // RHS from known part (rows k and k+1)
-        mat_elem_t rhs_re = -(MAT_AT(T, j, k) * y_re[k] + MAT_AT(T, j, k + 1) * y_re[k + 1]);
-        mat_elem_t rhs_im = -(MAT_AT(T, j, k) * y_im[k] + MAT_AT(T, j, k + 1) * y_im[k + 1]);
-
-        // Add contribution from already computed components (j+1 to k-1)
-        for (size_t l = j + 1; l < k; l++) {
-          rhs_re -= MAT_AT(T, j, l) * y_re[l];
-          rhs_im -= MAT_AT(T, j, l) * y_im[l];
-        }
-
-        // Solve 2x2 system:
-        // (T[j,j] - re) * p[j] - im * q[j] = rhs_re
-        // im * p[j] + (T[j,j] - re) * q[j] = rhs_im
-        mat_elem_t tjj = MAT_AT(T, j, j);
-        mat_elem_t alpha = tjj - re;
-        mat_elem_t det = alpha * alpha + im * im;
-        if (MAT_FABS(det) < MAT_DEFAULT_EPSILON * MAT_DEFAULT_EPSILON) {
-          det = MAT_DEFAULT_EPSILON * MAT_DEFAULT_EPSILON;
-        }
-        y_re[j] = (alpha * rhs_re + im * rhs_im) / det;
-        y_im[j] = (alpha * rhs_im - im * rhs_re) / det;
-      }
-
-      // Normalize both vectors
-      mat_elem_t norm_re = 0, norm_im = 0;
-      for (size_t i = 0; i <= k + 1; i++) {
-        norm_re += y_re[i] * y_re[i];
-        norm_im += y_im[i] * y_im[i];
-      }
-      norm_re = MAT_SQRT(norm_re);
-      norm_im = MAT_SQRT(norm_im);
-      if (norm_re > MAT_DEFAULT_EPSILON) {
-        for (size_t i = 0; i <= k + 1; i++) {
-          y_re[i] /= norm_re;
-        }
-      }
-      if (norm_im > MAT_DEFAULT_EPSILON) {
-        for (size_t i = 0; i <= k + 1; i++) {
-          y_im[i] /= norm_im;
-        }
-      }
-
-      k += 2;
+      continue;
     }
+
+    // [[a, b], [c, d]] with eigenvalues re ± i*im
+    const mat_elem_t *T1 = T0 + n;
+    mat_elem_t *y_im = y_re + n;
+    mat_elem_t a = T0[k], b = T1[k], c = T0[k + 1], d = T1[k + 1];
+    mat_elem_t re = (a + d) / 2;
+    mat_elem_t im = MAT_SQRT(MAT_FABS((a - d) * (a - d) + 4 * b * c)) / 2;
+
+    // The block's eigenvector is [1, (λ - a) / b] or [(λ - d) / c, 1] for λ = re + i*im.
+    // Take the one that divides by the larger number. Both b and c are nonzero here.
+    if (MAT_FABS(b) >= MAT_FABS(c)) {
+      y_re[k] = 1;
+      y_re[k + 1] = (re - a) / b;
+      y_im[k + 1] = im / b;
+    } else {
+      y_re[k] = (re - d) / c;
+      y_im[k] = im / c;
+      y_re[k + 1] = 1;
+    }
+    mat__axpy_kernel(y_re, -y_re[k], T0, k);
+    mat__axpy_kernel(y_re, -y_re[k + 1], T1, k);
+    mat__axpy_kernel(y_im, -y_im[k], T0, k);
+    mat__axpy_kernel(y_im, -y_im[k + 1], T1, k);
+    mat__trevc_solve_(T, k, k + 2, re, im, y_re, y_im);
+    k += 2;
   }
 }
 
@@ -9228,6 +9258,7 @@ MAT_INTERNAL_STATIC void mat__eigen_scalar_(Mat *V, Vec *eigenvalues, const Mat 
 
   // QR iteration, accumulating transformations in Q
   mat__multishift_qr_iter_(H, Q->data, n);
+  mat__split_real_blocks_(H, Q->data, n);
 
   // Extract eigenvalues from quasi-triangular Schur form H
   mat__extract_eigvals_(eigenvalues, H, 0, n - 1);
