@@ -3015,7 +3015,8 @@ mat__gemm_strided_avx2_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
 
 #ifdef MAT_HAS_SCALAR_TILES
 // C[0:4, 0:2] += alpha * op(A) * op(B), with the sums kept in registers.
-// rsa and csa are the distances between the rows and the columns of op(A)
+// rsa and csa are the distances between the rows and the columns of op(A).
+// Not MAT_INTERNAL_STATIC: GCC wouldn't inline it and would lose the constant rsa
 static inline void
 mat__gemm_tile_scalar_(mat_elem_t *C, size_t ldc, mat_elem_t alpha,
                        const mat_elem_t *A, size_t rsa, size_t csa,
